@@ -13,6 +13,8 @@ const ActionTarget = createContext<{ current: HTMLElement | null } | null>(null)
 
 export function adminMessage(value: string) {
   const messages: Record<string, string> = {
+    X_TAB_PAUSED:
+      'This publishing tab is paused. Resume it to generate scheduled posts or publish held drafts. Saved schedules and preferences are unchanged.',
     OPENAI_QUOTA_EXHAUSTED:
       'OpenAI API quota or billing limit reached. Check billing, credits and usage limits for the project that owns the server API key. X credits do not fund OpenAI requests. Retrying will not fix exhausted quota. (OPENAI_QUOTA_EXHAUSTED)',
     OPENAI_RATE_LIMITED:

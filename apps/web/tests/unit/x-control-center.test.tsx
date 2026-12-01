@@ -210,15 +210,13 @@ it('submits the chosen currently open IPO for an image test', async () => {
 });
 
 it('separates publishing tabs and submits a company results test', async () => {
-  const fetcher = vi
-    .fn()
-    .mockImplementation(async (_url, options) => ({
-      ok: true,
-      json: async () =>
-        options?.method === 'POST'
-          ? { message: 'Results saved' }
-          : { ...overview, openai_configured: true },
-    }));
+  const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
+    ok: true,
+    json: async () =>
+      options?.method === 'POST'
+        ? { message: 'Results saved' }
+        : { ...overview, openai_configured: true },
+  }));
   vi.stubGlobal('fetch', fetcher);
   render(<XControlCenter csrf="csrf-token" />);
   expect(await screen.findByRole('region', { name: 'IPO publishing tab' })).toBeInTheDocument();
@@ -239,4 +237,66 @@ it('separates publishing tabs and submits a company results test', async () => {
     'aria-pressed',
     'true',
   );
+});
+
+it('shows market validation, copies the tweet and regenerates without publishing', async () => {
+  const copy = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+  const post = {
+    id: 'brief',
+    kind: 'MARKET_TEST',
+    status: 'DRAFT',
+    content: 'Pre-Market preview',
+    attempts: 0,
+    created_at: '2026-12-01T03:00:00Z',
+    evidence: {
+      formatter_version: 2,
+      session: 'PRE_MARKET',
+      character_count: 120,
+      validation_status: 'VALID',
+      model: 'test-model',
+      generated_at: '2026-12-01T03:00:00Z',
+      data_warnings: ['sensex: stale'],
+      facts: [],
+    },
+  };
+  const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
+    ok: true,
+    json: async () =>
+      options?.method === 'POST' ? { message: 'Regenerated' } : { ...overview, posts: [post] },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<XControlCenter csrf="csrf-token" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Market updates' }));
+  expect(screen.getByLabelText('Market tweet validation')).toHaveTextContent('120/280');
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Tweet' }));
+  await waitFor(() => expect(copy).toHaveBeenCalledWith('Pre-Market preview'));
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate from saved data' }));
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/v1/admin/x/brief/regenerate',
+      expect.objectContaining({ method: 'POST' }),
+    ),
+  );
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/publish'))).toBe(false);
+});
+
+it('pauses the selected tab without changing other schedules', async () => {
+  const fetcher = vi
+    .fn()
+    .mockImplementation(async (_url, options) => ({
+      ok: true,
+      json: async () => (options?.method === 'POST' ? { message: 'Tab paused' } : overview),
+    }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<XControlCenter csrf="csrf-token" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Market updates' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Pause this tab' }));
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/v1/admin/x/tab-pause',
+      expect.objectContaining({ body: JSON.stringify({ tab: 'market', paused: true }) }),
+    ),
+  );
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/schedule'))).toBe(false);
 });

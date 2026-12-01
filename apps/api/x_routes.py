@@ -209,6 +209,48 @@ class AutoInput(BaseModel):
     enabled: StrictBool
 
 
+class TabPauseInput(BaseModel):
+    tab: Literal["ipo", "market", "results"]
+    paused: StrictBool
+
+
+@router.post("/tab-pause")
+async def tab_pause(data: TabPauseInput, auth=Depends(admin), db=Depends(get_session)):
+    async with service.operation_lock():
+        a = await service.account(db)
+        values = service.schedules(a)
+        for kind in service.TAB_KINDS[data.tab]:
+            if kind in values:
+                values[kind]["paused"] = data.paused
+        a.schedules = values
+        audit(db, auth, "tab_paused" if data.paused else "tab_resumed", data.tab)
+        await db.commit()
+    return {
+        "message": "Tab paused: new scheduled research and unsent posts are held. A request already sent to X cannot be recalled."
+        if data.paused
+        else "Tab resumed with its saved schedules and automation preferences."
+    }
+
+
+@router.post("/ipo-auto")
+async def ipo_auto(data: AutoInput, auth=Depends(admin), db=Depends(get_session)):
+    async with service.operation_lock():
+        a = await service.account(db)
+        if data.enabled:
+            configured()
+            if not a.tokens:
+                raise HTTPException(409, "Connect @MeraIPO first.")
+        values = service.schedules(a)
+        for kind in ("IPO_OPENING", "IPO_CLOSING"):
+            values[kind]["auto_publish"] = data.enabled
+        a.schedules = values
+        audit(db, auth, "ipo_auto_on" if data.enabled else "ipo_auto_off")
+        await db.commit()
+    return {
+        "message": "IPO automation saved for opening and closing posts. Enable their schedules and the global automatic-publishing switch to publish."
+    }
+
+
 class ScheduleInput(BaseModel):
     kind: Literal["MARKET_DAILY", "IPO_OPENING", "IPO_CLOSING", "RESULTS_DAILY"]
     enabled: StrictBool
@@ -352,6 +394,36 @@ async def content_test(data: ContentTestInput, auth=Depends(admin), db=Depends(g
 
 class ManualDraftInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/{post_id}/regenerate")
+async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_session)):
+    from packages.shared.market_brief import rerender
+
+    async with service.operation_lock():
+        row = await db.get(m.XPost, post_id)
+        if not row or row.kind not in ("MARKET_DAILY", "MARKET_TEST"):
+            raise HTTPException(404, "Market draft not found")
+        if row.attempts or row.status not in ("DRAFT", "BLOCKED", "APPROVED", "SKIPPED"):
+            raise HTTPException(409, "Only an unattempted, unqueued draft can be regenerated.")
+        if row.trading_date != m.now().astimezone(service.IST).date():
+            raise HTTPException(
+                409, "Generate today's draft; historical drafts cannot be repurposed."
+            )
+        if row.evidence.get("formatter_version") != 2:
+            raise HTTPException(409, "Generate a new structured market draft first.")
+        text, evidence = rerender(row.evidence, m.now())
+        await service.assign_content(
+            db, row, text, {**evidence, "model": "deterministic regeneration"}
+        )
+        row.status = "SKIPPED" if text == "SKIP_POST" else "DRAFT"
+        row.trading_date = m.now().astimezone(service.IST).date()
+        row.approved_at = row.approved_by = row.error_code = None
+        audit(db, auth, "market_regenerated", row.id)
+        await db.commit()
+    return {
+        "message": "Regenerated from retained data and revalidated for this session. No paid request or X post was made; review and approve again."
+    }
 
 
 @router.post("/openai-test")

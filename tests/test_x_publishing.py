@@ -134,7 +134,12 @@ async def test_schedule_admin_validation_and_market_auto_gate(admin_client, db, 
     )
     assert r.status_code == 200
     state = (await admin_client.get("/api/v1/admin/x")).json()
-    assert state["schedules"]["IPO_OPENING"] == {"enabled": True, "time": "09:15"}
+    assert state["schedules"]["IPO_OPENING"] == {
+        "enabled": True,
+        "time": "09:15",
+        "paused": False,
+        "auto_publish": True,
+    }
     assert not state["schedules"]["MARKET_DAILY"]["enabled"]
     assert "tokens" not in state and "openai_api_key" not in state
     r = await admin_client.post("/api/v1/admin/x/market-auto", json={"enabled": True})
@@ -652,6 +657,8 @@ async def test_market_weekend_skip_without_api(monkeypatch):
 
 
 async def test_market_holiday_and_closing_prompt_context(monkeypatch):
+    import json
+
     import httpx
 
     from packages.providers import market_research
@@ -674,10 +681,10 @@ async def test_market_holiday_and_closing_prompt_context(monkeypatch):
     monkeypatch.setattr(market_research, "validate_result", lambda payload, now: ("SKIP_POST", {}))
     await market_research.generate(datetime(2026, 11, 24, 3, 15, tzinfo=timezone.utc))
     body = client.post.call_args.kwargs["json"]
-    assert "Phase: holiday" in body["input"] and "+05:30" in body["input"]
-    assert "No individual company names, URLs, citations" in body["instructions"]
+    assert json.loads(body["input"])["session"] == "HOLIDAY" and "+05:30" in body["input"]
+    assert "No individual company names, citations" in body["instructions"]
     await market_research.generate(datetime(2026, 11, 25, 10, 30, tzinfo=timezone.utc))
-    assert "Phase: closing" in client.post.call_args.kwargs["json"]["input"]
+    assert json.loads(client.post.call_args.kwargs["json"]["input"])["session"] == "POST_MARKET"
 
 
 @pytest.mark.parametrize(
@@ -1019,3 +1026,99 @@ async def test_results_company_tests_have_daily_cap(db, draft_setup, monkeypatch
     await db.commit()
     with pytest.raises(x_api.XError, match="RESULT_TEST_DAILY_LIMIT"):
         await service.generate_results(db, company="Sixth company", manual=True)
+
+
+async def test_tab_pause_preserves_schedules_and_blocks_approved_publish(
+    db, admin_client, draft_setup, unlocked_x
+):
+    row, ipo, a = draft_setup
+    a.schedules = {
+        "IPO_OPENING": {"enabled": True, "time": "09:00"},
+        "IPO_CLOSING": {"enabled": True, "time": "15:00"},
+        "MARKET_DAILY": {"enabled": True, "time": "08:45", "auto_publish": True},
+    }
+    await db.commit()
+    response = await admin_client.post(
+        "/api/v1/admin/x/tab-pause", json={"tab": "ipo", "paused": True}
+    )
+    assert response.status_code == 200, response.text
+    await db.refresh(a)
+    assert service.tab_paused(a, "IPO_OPENING") and service.tab_paused(a, "IPO_CLOSING")
+    assert not service.tab_paused(a, "MARKET_DAILY")
+    assert service.schedules(a)["IPO_CLOSING"]["time"] == "15:00"
+    assert await service.generate_scheduled(db, "IPO_OPENING") == []
+    row.kind = "IPO_OPENING"
+    row.status = "APPROVED"
+    row.approved_at = m.now()
+    await db.commit()
+    with pytest.raises(x_api.XError, match="X_TAB_PAUSED"):
+        await service.publish(db, row.id)
+    response = await admin_client.post(
+        "/api/v1/admin/x/tab-pause", json={"tab": "ipo", "paused": False}
+    )
+    assert response.status_code == 200
+    await db.refresh(a)
+    assert not service.tab_paused(a, "IPO_OPENING")
+    assert service.schedules(a)["IPO_OPENING"]["enabled"]
+
+
+async def test_ipo_auto_off_blocks_unapproved_queue(db, admin_client, draft_setup, unlocked_x):
+    row, _, a = draft_setup
+    a.auto_publish = True
+    a.schedules = {"IPO_OPENING": {"enabled": True, "time": "09:00"}}
+    row.kind = "IPO_OPENING"
+    row.status = "QUEUED"
+    row.approved_at = None
+    await db.commit()
+    response = await admin_client.post("/api/v1/admin/x/ipo-auto", json={"enabled": False})
+    assert response.status_code == 200
+    await db.refresh(a)
+    assert not service.schedules(a)["IPO_OPENING"]["auto_publish"]
+    assert not service.schedules(a)["IPO_CLOSING"]["auto_publish"]
+    with pytest.raises(x_api.XError, match="APPROVAL_REQUIRED"):
+        await service.publish(db, row.id)
+
+
+async def test_outbox_does_not_let_paused_tab_block_other_tabs(
+    db, draft_setup, monkeypatch, unlocked_x
+):
+    from contextlib import asynccontextmanager
+
+    from apps.worker import x_publishing as worker
+
+    row, _, a = draft_setup
+    row.kind = "IPO_OPENING"
+    row.status = "QUEUED"
+    a.schedules = {"IPO_OPENING": {"paused": True}}
+    market = m.XPost(
+        trading_date=m.now().date(),
+        kind="MARKET_DAILY",
+        dedupe_key="unpaused-market",
+        status="QUEUED",
+        content="market",
+        evidence={},
+    )
+    db.add(market)
+    await db.commit()
+
+    @asynccontextmanager
+    async def session():
+        yield db
+
+    monkeypatch.setattr(worker, "Session", session)
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "publish", publish)
+    await worker.tick()
+    publish.assert_awaited_once_with(db, market.id)
+    assert row.status == "QUEUED" and row.attempts == 0
+
+
+@pytest.fixture
+def unlocked_x(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lock():
+        yield
+
+    monkeypatch.setattr(service, "operation_lock", lock)

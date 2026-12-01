@@ -19,7 +19,7 @@ type Post = {
   api_status: number | null;
   request_id: string | null;
 };
-type Schedule = { enabled: boolean; time: string; auto_publish?: boolean };
+type Schedule = { enabled: boolean; time: string; auto_publish?: boolean; paused?: boolean };
 type Kind = 'MARKET_DAILY' | 'IPO_OPENING' | 'IPO_CLOSING' | 'RESULTS_DAILY';
 type PublishingTab = 'ipo' | 'market' | 'results';
 type Overview = {
@@ -198,6 +198,66 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                   : 'Quarterly results tab'
             }
           >
+            <div className="panel" aria-label="Tab automation controls">
+              <h3>Automation for this tab</h3>
+              {(() => {
+                const kind =
+                  publishingTab === 'ipo'
+                    ? 'IPO_OPENING'
+                    : publishingTab === 'market'
+                      ? 'MARKET_DAILY'
+                      : 'RESULTS_DAILY';
+                const paused = Boolean(data.schedules[kind]?.paused);
+                return (
+                  <>
+                    <p>
+                      <strong>
+                        {paused
+                          ? 'Paused — scheduled generation and unsent posts are held'
+                          : 'Not paused'}
+                      </strong>
+                    </p>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void action('tab-pause', { tab: publishingTab, paused: !paused })
+                      }
+                    >
+                      {paused ? 'Resume this tab' : 'Pause this tab'}
+                    </button>
+                    {publishingTab !== 'results' && (
+                      <label style={{ display: 'block', marginTop: 16 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(data.schedules[kind]?.auto_publish)}
+                          disabled={busy || !data.connected}
+                          onChange={(e) =>
+                            void action(publishingTab === 'ipo' ? 'ipo-auto' : 'market-auto', {
+                              enabled: e.target.checked,
+                            })
+                          }
+                        />{' '}
+                        {publishingTab === 'ipo'
+                          ? 'Automatically publish IPO opening and closing posts'
+                          : 'Automatically publish daily market updates'}
+                      </label>
+                    )}
+                    <p>
+                      Enable the schedules below and the global automatic-publishing switch. Market
+                      automation requires a successful approved market test first. Pausing preserves
+                      times and preferences; it cannot recall a request already sent to X.
+                    </p>
+                    {!data.auto_publish && (
+                      <p>
+                        Global automatic publishing is off. This tab will not automatically publish
+                        until it is enabled.
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
             {publishingTab === 'results' && (
               <div className="panel">
                 <h3>Quarterly results · generate, review, publish</h3>
@@ -518,22 +578,8 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 disabled={busy || !data.connected}
                 onChange={(e) => action('auto', { enabled: e.target.checked })}
               />{' '}
-              Enable automatic publishing after source checks
+              Global automatic publishing — applies to all enabled tabs
             </label>
-            {publishingTab === 'market' && (
-              <>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(data.schedules.MARKET_DAILY.auto_publish)}
-                    disabled={busy || !data.connected}
-                    onChange={(e) => action('market-auto', { enabled: e.target.checked })}
-                  />{' '}
-                  Include daily OpenAI market drafts in automatic publishing (requires an approved
-                  market post to succeed first)
-                </label>
-              </>
-            )}
             <p>
               Sources and dates are checked, but model-extracted figures can still be wrong. Review
               the first live draft and monitor sources before opting into automation.
@@ -595,6 +641,59 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                                 ? 'Research report only — review the company rows and evidence.'
                                 : 'No qualifying publishable content')}
                           </p>
+                          {p.kind.startsWith('MARKET_') && (
+                            <div aria-label="Market tweet validation">
+                              <p>
+                                {String(p.evidence.session || 'Legacy format')} ·{' '}
+                                {String(p.evidence.character_count ?? '—')}/280 weighted characters
+                                · {String(p.evidence.validation_status || 'Review required')}
+                              </p>
+                              <p>
+                                Model: {String(p.evidence.model || '—')} · Generated:{' '}
+                                {String(p.evidence.generated_at || '—')}
+                              </p>
+                              <p>
+                                Omitted fields:{' '}
+                                {Array.isArray(p.evidence.data_warnings) &&
+                                p.evidence.data_warnings.length
+                                  ? p.evidence.data_warnings.join('; ')
+                                  : 'None reported'}
+                              </p>
+                              <button
+                                type="button"
+                                disabled={!p.content || p.content === 'SKIP_POST'}
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(p.content);
+                                    setMessage('Tweet copied.');
+                                  } catch {
+                                    setMessage(
+                                      'Could not copy. Select the preview text to copy it.',
+                                    );
+                                  }
+                                }}
+                              >
+                                Copy Tweet
+                              </button>{' '}
+                              <button
+                                type="button"
+                                disabled={
+                                  busy ||
+                                  p.attempts > 0 ||
+                                  !['DRAFT', 'BLOCKED', 'APPROVED', 'SKIPPED'].includes(p.status) ||
+                                  p.evidence.formatter_version !== 2
+                                }
+                                onClick={() => void action(p.id + '/regenerate')}
+                              >
+                                Regenerate from saved data
+                              </button>
+                              <small>
+                                {' '}
+                                Rechecks freshness; no paid research. Fresh research uses the
+                                existing daily test allowance.
+                              </small>
+                            </div>
+                          )}
                           <details>
                             <summary>Source evidence</summary>
                             {(
@@ -611,12 +710,24 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                               ))}
                             {Array.isArray(p.evidence.facts) &&
                               p.evidence.facts.map((fact, i) => {
-                                const f = fact as { url?: string; claim?: string };
+                                const f = fact as {
+                                  url?: string;
+                                  claim?: string;
+                                  as_of?: string;
+                                  trading_date?: string;
+                                };
                                 return f.url?.startsWith('https://') ? (
                                   <p key={i}>
                                     <a href={f.url} target="_blank" rel="noopener noreferrer">
                                       {f.claim || 'View source'} ↗
                                     </a>
+                                    {f.as_of && (
+                                      <>
+                                        {' '}
+                                        · Observed: {timestamp(f.as_of)} · Trading date:{' '}
+                                        {f.trading_date || '—'}
+                                      </>
+                                    )}
                                   </p>
                                 ) : null;
                               })}

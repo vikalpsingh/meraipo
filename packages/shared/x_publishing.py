@@ -23,14 +23,31 @@ IST = ZoneInfo("Asia/Kolkata")
 
 DEFAULT_SCHEDULES = {
     "MARKET_DAILY": {"enabled": False, "time": "08:45", "auto_publish": False},
-    "IPO_OPENING": {"enabled": False, "time": "09:00"},
-    "IPO_CLOSING": {"enabled": False, "time": "09:15"},
+    "IPO_OPENING": {"enabled": False, "time": "09:00", "auto_publish": True},
+    "IPO_CLOSING": {"enabled": False, "time": "09:15", "auto_publish": True},
     "RESULTS_DAILY": {"enabled": False, "time": "18:30", "auto_publish": False},
 }
 
 
 def schedules(a):
-    return {k: {**v, **(a.schedules or {}).get(k, {})} for k, v in DEFAULT_SCHEDULES.items()}
+    return {
+        k: {"paused": False, **v, **(a.schedules or {}).get(k, {})}
+        for k, v in DEFAULT_SCHEDULES.items()
+    }
+
+
+TAB_KINDS = {
+    "ipo": ("IPO_OPENING", "IPO_CLOSING", "IPO_TEST", "IPO_BRIEF"),
+    "market": ("MARKET_DAILY", "MARKET_TEST"),
+    "results": ("RESULTS_DAILY", "RESULTS_POST", "RESULTS_TEST"),
+}
+
+
+def tab_paused(a, kind):
+    for kinds in TAB_KINDS.values():
+        if kind in kinds:
+            return schedules(a)[kinds[0]]["paused"]
+    return False
 
 
 def due(config, now):
@@ -72,6 +89,8 @@ async def validate_post(db, row):
         if row.trading_date.weekday() >= 5:
             raise x_api.XError("NON_TRADING_DAY")
     a = await account(db)
+    if tab_paused(a, row.kind):
+        raise x_api.XError("X_TAB_PAUSED")
     if row.kind in DEFAULT_SCHEDULES and not schedules(a)[row.kind]["enabled"]:
         raise x_api.XError("POST_TYPE_DISABLED")
     if row.kind in ("MARKET_DAILY", "MARKET_TEST"):
@@ -83,6 +102,12 @@ async def validate_post(db, row):
         # Evidence is model-selected; automation requires a separate tested opt-in.
         if not row.evidence.get("facts"):
             raise x_api.XError("AI_INSUFFICIENT_EVIDENCE")
+        if row.evidence.get("formatter_version") == 2:
+            from packages.shared.market_brief import rerender
+
+            text, fresh = rerender(row.evidence, now)
+            if text != row.content or fresh.get("validation_status") != "VALID":
+                raise x_api.XError("MARKET_SESSION_OR_DATA_CHANGED")
     elif row.kind in ("RESULTS_POST", "RESULTS_TEST"):
         from packages.providers.results_research import Result, evaluate, post_text
 
@@ -130,13 +155,45 @@ async def quote_key(db, ipo_id):
     return f"{ipo.price_high}:{gmp.id if fresh else 'unavailable'}:{gmp.value if fresh else ''}"
 
 
-async def generate_scheduled(db, kind, manual=False):
+async def generate_market_brief(db, now):
+    """No paid retry: reuse only retained inputs that still pass session checks."""
     from packages.providers import market_research
+    from packages.shared.market_brief import rerender
+
+    try:
+        return await market_research.generate(now)
+    except x_api.XError as failure:
+        saved = (
+            await db.scalars(
+                select(m.XPost)
+                .where(m.XPost.kind.in_(["MARKET_DAILY", "MARKET_TEST"]))
+                .order_by(m.XPost.created_at.desc())
+                .limit(20)
+            )
+        ).all()
+        for row in saved:
+            if row.evidence.get("formatter_version") != 2:
+                continue
+            text, evidence = rerender(row.evidence, now)
+            if text != "SKIP_POST":
+                return text, {
+                    **evidence,
+                    "model": "deterministic fallback",
+                    "fallback_reason": failure.code,
+                    "source_post_id": row.id,
+                    "review_required": True,
+                }
+        raise
+
+
+async def generate_scheduled(db, kind, manual=False):
 
     now = m.now()
     local = now.astimezone(IST)
     a = await account(db)
     config = schedules(a)[kind]
+    if tab_paused(a, kind):
+        return []
     if not config["enabled"] or (not manual and not due(config, local)):
         return []
     if kind == "RESULTS_DAILY":
@@ -209,7 +266,7 @@ async def generate_scheduled(db, kind, manual=False):
                 from packages.shared.market_config import market_settings_context
 
                 async with market_settings_context(db):
-                    text, evidence = await market_research.generate(now)
+                    text, evidence = await generate_market_brief(db, now)
             else:
                 text, evidence = await snapshot(
                     db, ipo_id, opening=kind == "IPO_OPENING", closing=kind == "IPO_CLOSING"
@@ -220,11 +277,7 @@ async def generate_scheduled(db, kind, manual=False):
                 if before != evidence["quote_key"]:
                     raise x_api.XError("GMP_CHANGED_REGENERATE")
             await assign_content(db, row, text, evidence)
-            can_auto = (
-                not manual
-                and a.auto_publish
-                and (kind in ("IPO_OPENING", "IPO_CLOSING") or config.get("auto_publish", False))
-            )
+            can_auto = not manual and a.auto_publish and config.get("auto_publish", False)
             row.status = "SKIPPED" if text == "SKIP_POST" else "QUEUED" if can_auto else "DRAFT"
         except x_api.XError as exc:
             row.status, row.error_code = "BLOCKED", exc.code
@@ -367,7 +420,6 @@ async def generate_results(db, company=None, manual=False):
 
 async def generate_test(db, kind, ipo_id=None):
     """One paid market test per day; IPO tests are isolated from event schedules."""
-    from packages.providers import market_research
     from packages.shared.market_config import market_settings_context
 
     now = m.now()
@@ -390,7 +442,7 @@ async def generate_test(db, kind, ipo_id=None):
     try:
         if test_kind == "MARKET_TEST":
             async with market_settings_context(db):
-                text, evidence = await market_research.generate(now)
+                text, evidence = await generate_market_brief(db, now)
         else:
             text, evidence = await public_ipo_snapshot(db, ipo_id, current=True)
             before = await quote_key(db, ipo_id)
@@ -642,6 +694,10 @@ async def publish(db, key):
     if not row.approved_at and (
         row.kind in ("MANUAL", "MARKET_TEST", "IPO_TEST", "RESULTS_TEST")
         or not a.auto_publish
+        or (
+            row.kind in ("IPO_OPENING", "IPO_CLOSING")
+            and not schedules(a)[row.kind].get("auto_publish", False)
+        )
         or (
             row.kind == "MARKET_DAILY"
             and not schedules(a)["MARKET_DAILY"].get("auto_publish", False)

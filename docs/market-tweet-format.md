@@ -1,0 +1,69 @@
+# Session-aware market tweets
+
+The existing OpenAI Responses/web-search request, Celery schedules, approval gates,
+X API publishing and spending caps are retained. No new environment variables or
+migrations are required. Deploy API and workers together with the web admin build.
+
+The request now uses a JSON calendar/session envelope and a strict structured output
+schema. Numeric observations carry value, percentage move where applicable, source
+URL, observation time, observation/trading date and context. Only observations whose
+URLs appear in the actual retrieved sources and approved source domains are used.
+NSE's migrated nseindia.in domain is included. This checks provenance and timestamps;
+it is not independent verification of every model-extracted figure. Keep first-draft
+review and source monitoring enabled.
+
+The server formats the final post rather than trusting the model's prose or count:
+- Before 09:15 IST: Pre-Market, absolute date, explicitly labelled previous close.
+- 09:15–15:29: Market Update; same-session observations no older than 15 minutes.
+- From 15:30: Market Close; today's observations recorded at or after close.
+- Weekends: SKIP_POST. Configured exchange holidays: closure plus verified global cue.
+- Missing core Nifty data (global cue on holidays): SKIP_POST; never fabricate values.
+- GIFT indications expire after 60 minutes, global cues after 48 hours and GDP releases
+  after 96 hours. Prior Indian close must match the configured previous trading session.
+- GDP, indices, GIFT/global cue, material sectors, then conservative outlook. At most
+  two sectors; absolute movement must reach 1%. Use controlled sector names and at
+  most five emojis. Conflicting domestic/global directions produce a cautious outlook.
+- Enforce the existing conservative X-weighted count (URLs count as 23). Remove the
+  secondary sector, Sensex, shorten the outlook, reduce hashtags, then remove optional
+  remaining observations if needed. Never cut a sentence. Add the MeraIPO URL only
+  when it fits. Final output is at most 280 weighted characters.
+
+Publication revalidates saved inputs and requires the regenerated text to match.
+Crossing from pre-market into live trading, stale observations, or modified content
+requires a new review rather than automatic publication.
+
+If OpenAI fails, the application checks the latest retained structured market drafts
+for still-valid session data and builds a deterministic fallback, recording the original
+error. It makes no additional paid request. If no valid retained data exists it remains
+blocked: a fallback cannot invent fresh prices. Existing duplicate-content checks still
+prevent a second identical post.
+
+MeraAdmin's market rows show the final count, session, validation status, model, generation
+time, source observation dates and omitted-field reasons. Copy Tweet copies the public
+text. Regenerate from saved data is free, only applies to today's unattempted/unqueued
+structured drafts, rechecks freshness and resets approval. Fresh research continues to
+use the existing one scheduled request plus one content test per IST day. Regeneration
+never triggers publication or resets the paid-request allowance.
+
+Focused tests cover pre/live/post sessions, absent optional values, stale/conflicting
+observations, positive/negative/mixed cues, whole-line shortening, weekends/holidays,
+OpenAI failure fallback and admin regeneration. No live OpenAI request or X post is
+required to run these tests.
+
+## Per-tab automation and pause
+
+IPO publishing now has one automatic-publishing preference for opening and closing posts,
+with separate enabled schedules and start times. Market and results retain their own
+preferences and approved-test requirements. The global auto-publish switch is the master.
+All relevant switches and the schedule must be enabled for automatic publishing.
+
+Pause this tab preserves settings, stops scheduled generation and holds unsent posts,
+including approved posts. The outbox continues other tabs. Resume restores the saved
+preferences; expired drafts still fail freshness checks. Manual content tests may be
+created for review while paused, but their typed posts cannot publish. Standalone manual
+text posts are not assigned to a tab. A request already sent to X cannot be recalled.
+
+Stored in existing X schedule JSON: no migration or environment changes. Existing IPO
+automation is preserved on upgrade; pause flags default false. Deploy API, worker and web
+together. Enable each desired schedule, the tab automation option and global automation;
+ensure the tab is not paused. Production switches are not changed by this code update.

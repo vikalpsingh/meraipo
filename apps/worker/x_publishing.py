@@ -19,7 +19,7 @@ async def tick(generate=False):
     try:
         async with service.operation_lock():
             async with Session() as db:
-                await service.account(db)
+                account = await service.account(db)
                 if generate:
                     for kind in service.DEFAULT_SCHEDULES:
                         rows = await service.generate_scheduled(db, kind)
@@ -30,6 +30,16 @@ async def tick(generate=False):
                     await db.scalars(
                         select(m.XPost)
                         .where(m.XPost.status.in_(["QUEUED", "SENDING"]))
+                        .where(
+                            m.XPost.kind.not_in(
+                                [
+                                    kind
+                                    for kinds in service.TAB_KINDS.values()
+                                    for kind in kinds
+                                    if service.tab_paused(account, kind)
+                                ]
+                            )
+                        )
                         .order_by(m.XPost.created_at)
                         .limit(1)
                     )
