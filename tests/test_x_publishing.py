@@ -1122,3 +1122,77 @@ def unlocked_x(monkeypatch):
         yield
 
     monkeypatch.setattr(service, "operation_lock", lock)
+
+
+def test_openai_wire_schema_keeps_decimal_validation_on_server():
+    from pydantic import ValidationError
+
+    from packages.providers.market_research import research_schema
+    from packages.shared.market_brief import Point
+
+    schema = research_schema()
+    assert schema["$defs"]["Point"]["properties"]["value"] == {"type": "number"}
+    assert schema["$defs"]["Point"]["properties"]["change_pct"] == {
+        "anyOf": [{"type": "number"}, {"type": "null"}]
+    }
+
+    def check(node):
+        if isinstance(node, dict):
+            assert not {"pattern", "format", "maxLength", "minLength"}.intersection(node)
+            if node.get("type") == "object":
+                assert node["additionalProperties"] is False
+                assert set(node["required"]) == set(node["properties"])
+            for value in node.values():
+                check(value)
+        elif isinstance(node, list):
+            for value in node:
+                check(value)
+
+    check(schema)
+    base = {
+        "value": 100,
+        "change_pct": None,
+        "as_of": "2026-12-03T08:00:00+05:30",
+        "source": "https://www.nseindia.in/",
+        "trading_date": "2026-12-03",
+        "verified": True,
+        "context": "live",
+        "label": "Nifty",
+    }
+    assert Point.model_validate(base).value == 100
+    for change in (
+        {"value": 1000001},
+        {"value": "NaN"},
+        {"change_pct": 101},
+        {"as_of": "not-a-date"},
+        {"label": "x" * 41},
+    ):
+        with pytest.raises(ValidationError):
+            Point.model_validate({**base, **change})
+
+
+async def test_openai_400_diagnostics_retained_without_sensitive_text(db, draft_setup, monkeypatch):
+    import httpx
+
+    from packages.providers import market_research
+
+    error = market_research.response_error(
+        httpx.Response(
+            400,
+            headers={"x-request-id": "req_safe123"},
+            json={
+                "error": {
+                    "code": "invalid_json_schema",
+                    "param": "text.format.schema",
+                    "message": "private sk-secret input text",
+                }
+            },
+        )
+    )
+    monkeypatch.setattr(market_research, "generate", AsyncMock(side_effect=error))
+    row = await service.generate_test(db, "MARKET_DAILY")
+    assert row.status == "BLOCKED" and row.api_status == 400
+    assert row.request_id == "req_safe123"
+    assert row.evidence["provider_code"] == "invalid_json_schema"
+    assert row.evidence["parameter"] == "text.format"
+    assert "private" not in str(row.evidence) and "sk-secret" not in str(row.evidence)

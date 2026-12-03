@@ -67,3 +67,27 @@ Stored in existing X schedule JSON: no migration or environment changes. Existin
 automation is preserved on upgrade; pause flags default false. Deploy API, worker and web
 together. Enable each desired schedule, the tab automation option and global automation;
 ensure the tab is not paused. Production switches are not changed by this code update.
+
+## OpenAI HTTP 400 investigation — 3 December 2026
+
+Production retained four BLOCKED market runs on 2–3 December with HTTP 400, but no
+provider explanation or request ID. Read-only model metadata returned HTTP 200 for
+the configured gpt-6.2-astra. No new paid research request was made. The exact historical
+rejection cannot be established from the retained evidence.
+
+The raw Pydantic Decimal schema contained number/string unions with a negative-lookahead
+regex. The outbound market schema now requests native JSON numbers (nullable percentage
+change) and omits string regex/format/length constraints to reduce schema compatibility
+risk. Full Decimal bounds, date parsing, string lengths and market freshness checks remain
+in the backend. This is a compatibility fix, not proof that the historical 400 had this
+specific cause. OpenAI supports a subset of JSON Schema:
+https://developers.openai.com/api/docs/guides/structured-outputs
+
+Future failures retain allowlisted provider error codes, known parameter groups and a
+validated request ID in private admin evidence. Raw provider messages, prompts, headers,
+API keys and account details are not stored. Historical 400 messages now explain the
+missing diagnostics rather than suggesting that market evidence was unavailable.
+
+Deploy API and worker together, then use the next eligible market-generation request
+under the existing daily research limit. There is no automatic retry or limit reset.
+No environment changes are required. A live successful generation remains unverified.

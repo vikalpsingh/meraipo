@@ -66,7 +66,87 @@ def response_error(response):
             code = "OPENAI_QUOTA_EXHAUSTED"
         elif provider_code in ("rate_limit_exceeded", "rate_limit_error"):
             code = "OPENAI_RATE_LIMITED"
-    return XError(code, response.status_code)
+    try:
+        detail = response.json().get("error", {})
+        if not isinstance(detail, dict):
+            detail = {}
+    except (ValueError, TypeError, AttributeError):
+        detail = {}
+    known_codes = {
+        "invalid_json_schema",
+        "invalid_request_error",
+        "unsupported_parameter",
+        "unsupported_value",
+        "model_not_found",
+        "invalid_value",
+        "insufficient_quota",
+        "rate_limit_exceeded",
+    }
+    provider_code = detail.get("code") or detail.get("type")
+    provider_code = (
+        provider_code
+        if isinstance(provider_code, str) and provider_code in known_codes
+        else "unclassified"
+    )
+    param = detail.get("param")
+    # Store only known parameter groups, never arbitrary provider text or input values.
+    parameter = next(
+        (
+            name
+            for name in (
+                "text.format",
+                "tools",
+                "tool_choice",
+                "model",
+                "max_output_tokens",
+                "max_tool_calls",
+                "include",
+                "input",
+            )
+            if isinstance(param, str)
+            and (param == name or param.startswith(name + ".") or param.startswith(name + "["))
+        ),
+        "not supplied",
+    )
+    request_id = response.headers.get("x-request-id", "")
+    request_id = request_id if re.fullmatch(r"req_[A-Za-z0-9_-]{1,90}", request_id) else None
+    failure = XError(code, response.status_code, request_id)
+    failure.review = {
+        "reason": "OpenAI rejected the request before a publishable draft was generated."
+        if response.status_code == 400
+        else "OpenAI request failed; no publishable draft was generated.",
+        "provider_code": provider_code,
+        "parameter": parameter,
+        "http_status": response.status_code,
+        "request_id": request_id,
+        "next_step": "Check the structured output schema, model/tool compatibility and named request parameter. Do not repeatedly retry the same request.",
+    }
+    return failure
+
+
+def research_schema():
+    """Portable wire schema; Python retains the complete validation constraints."""
+    from packages.shared.market_brief import Brief
+
+    schema = Brief.model_json_schema()
+    fields = schema["$defs"]["Point"]["properties"]
+    # Decimal's generated number|string union includes a negative-lookahead regex.
+    # Ask for JSON numbers instead; Pydantic still validates ranges and finiteness.
+    fields["value"] = {"type": "number"}
+    fields["change_pct"] = {"anyOf": [{"type": "number"}, {"type": "null"}]}
+
+    def portable(node):
+        if isinstance(node, dict):
+            for keyword in ("pattern", "format", "minLength", "maxLength"):
+                node.pop(keyword, None)
+            for child in node.values():
+                portable(child)
+        elif isinstance(node, list):
+            for child in node:
+                portable(child)
+
+    portable(schema)
+    return schema
 
 
 class Fact(BaseModel):
@@ -178,7 +258,7 @@ async def generate(now):
     research_context["data"] = {
         key: None for key in Brief.model_fields["data"].annotation.model_fields
     }
-    schema = Brief.model_json_schema()
+    schema = research_schema()
     # Strict output requires every property, including nested object fields.
     body = {
         "model": c.openai_market_model,

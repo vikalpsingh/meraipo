@@ -535,7 +535,11 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
                     "evidence": row.evidence
                     or {
                         "reason": row.error_code,
-                        "note": "Older blocked runs did not retain the research explanation.",
+                        "note": (
+                            "OpenAI's original rejection details were not retained for this run. HTTP 400 indicates a request validation failure, not missing market evidence. Check the request schema/model/tool configuration; updated workers retain safe error diagnostics for future requests."
+                            if row.error_code == "OPENAI_HTTP_400"
+                            else "Older blocked runs did not retain the research explanation."
+                        ),
                     },
                 }
             )
