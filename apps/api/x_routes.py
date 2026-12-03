@@ -439,7 +439,13 @@ async def openai_test(auth=Depends(admin), db=Depends(get_session)):
     try:
         result = await connection_test()
     except x_api.XError as exc:
-        raise HTTPException(409, exc.code) from None
+        diagnostics = {"error_code": exc.code, **getattr(exc, "review", {})}
+        db.add(m.Audit(admin_id=auth[0].id, action="x.openai_test_failed", changes=diagnostics))
+        await db.commit()
+        return {
+            "message": "OpenAI connection test failed: " + exc.code,
+            "openai_diagnostics": diagnostics,
+        }
     return {
         "message": "OpenAI responded. Review the test text before publishing; no X post has been sent.",
         "openai_test": result,
@@ -523,13 +529,17 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
     else:
         rows = (
             await db.scalars(
-                select(m.XPost).where(m.XPost.kind == "MARKET_DAILY", m.XPost.trading_date == day)
+                select(m.XPost)
+                .where(
+                    m.XPost.kind.in_(["MARKET_DAILY", "MARKET_TEST"]), m.XPost.trading_date == day
+                )
+                .order_by(m.XPost.created_at.desc())
             )
         ).all()
         for row in rows:
             items.append(
                 {
-                    "title": row.status,
+                    "title": row.kind + " · " + row.status,
                     "content": row.content or "No publishable draft saved.",
                     "checks": {},
                     "evidence": row.evidence

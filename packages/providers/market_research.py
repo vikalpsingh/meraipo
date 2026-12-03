@@ -1,6 +1,8 @@
 """Bounded, source-backed research. A model draft is not verified exchange data."""
 
+import hashlib
 import json
+import logging
 import re
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
@@ -11,6 +13,41 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from packages.providers.x_api import XError
 from packages.shared.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def safe_text(value, limit=12000):
+    text = str(value or "")
+    secret = settings().openai_api_key.get_secret_value()
+    if secret:
+        text = text.replace(secret, "[REDACTED]")
+    text = re.sub(r"sk-[A-Za-z0-9_-]+|Bearer\s+\S+", "[REDACTED]", text)
+    return text[:limit]
+
+
+def response_diagnostics(response, body):
+    payload = response.json()
+    output = payload.get("output", [])
+    return {
+        "http_status": response.status_code,
+        "request_id": safe_text(response.headers.get("x-request-id"), 100),
+        "model": body["model"],
+        "response_status": safe_text(payload.get("status"), 80),
+        "response_id": safe_text(payload.get("id"), 100),
+        "output_text": safe_text(
+            "".join(
+                part.get("text", part.get("refusal", ""))
+                for item in output
+                if item.get("type") == "message"
+                for part in item.get("content", [])
+            )
+        ),
+        "schema_sha256": hashlib.sha256(
+            json.dumps(body.get("text", {}), sort_keys=True).encode()
+        ).hexdigest(),
+    }
+
 
 DOMAINS = [
     "nseindia.com",
@@ -119,8 +156,22 @@ def response_error(response):
         "parameter": parameter,
         "http_status": response.status_code,
         "request_id": request_id,
+        "model": settings().openai_market_model,
         "next_step": "Check the structured output schema, model/tool compatibility and named request parameter. Do not repeatedly retry the same request.",
     }
+    # Known request-validation messages are useful; arbitrary echoed input is not retained.
+    message = detail.get("message", "")
+    if isinstance(message, str) and message.startswith(
+        (
+            "Invalid schema",
+            "Unsupported parameter",
+            "Unsupported value",
+            "Invalid value for",
+            "The model",
+        )
+    ):
+        failure.review["provider_message"] = safe_text(message, 1500)
+    logger.warning("openai_request_failed %s", json.dumps(failure.review))
     return failure
 
 
@@ -288,7 +339,21 @@ async def generate(now):
             )
         if response.status_code != 200:
             raise response_error(response)
-        return validate_result(response.json(), now)
+        diagnostics = response_diagnostics(response, body)
+        try:
+            text, evidence = validate_result(response.json(), now)
+        except XError as exc:
+            exc.review = {**getattr(exc, "review", {}), "openai_response": diagnostics}
+            exc.status = response.status_code
+            exc.request_id = diagnostics["request_id"]
+            logger.warning(
+                "openai_validation_failed code=%s request_id=%s model=%s",
+                exc.code,
+                exc.request_id,
+                c.openai_market_model,
+            )
+            raise
+        return text, {**evidence, "openai_response": diagnostics}
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
         raise XError("OPENAI_REQUEST_UNCERTAIN_NO_AUTO_RETRY") from exc
 

@@ -520,6 +520,32 @@ async def test_ipo_blocked_feed_refresh_recovery(db, draft_setup):
         await service.validate_post(db, recovered)
 
 
+@pytest.mark.parametrize("kind", ["IPO_OPENING", "IPO_CLOSING"])
+async def test_scheduled_ipo_reuses_review_draft_without_approval(
+    db, draft_setup, monkeypatch, kind
+):
+    _, ipo, account = draft_setup
+    dates = await db.scalar(select(m.IPODate).where(m.IPODate.ipo_id == ipo.id))
+    dates.close_date = dates.open_date
+    account.schedules = {kind: {"enabled": True, "time": "08:45", "auto_publish": True}}
+    account.auto_publish = False
+    await db.commit()
+    draft = (await service.generate_scheduled(db, kind, manual=True))[0]
+    assert draft.status == "DRAFT"
+    assert not await service.generate_scheduled(db, kind)
+    account.auto_publish = True
+    await db.commit()
+    queued = (await service.generate_scheduled(db, kind))[0]
+    assert queued.id == draft.id and queued.status == "QUEUED"
+    assert queued.approved_at is None
+    send = AsyncMock(side_effect=[{"data": {"id": "888"}}, {"data": {"id": "999"}}])
+    monkeypatch.setattr(x_api, "request", send)
+    await service.publish(db, queued.id)
+    assert queued.status == "PUBLISHED" and queued.approved_at is None
+    assert not await service.generate_scheduled(db, kind)
+    assert send.await_count == 2
+
+
 async def test_openai_connection_control_and_cooldown(admin_client, monkeypatch):
     from apps.api import x_routes
     from packages.providers import market_research
@@ -1196,3 +1222,56 @@ async def test_openai_400_diagnostics_retained_without_sensitive_text(db, draft_
     assert row.evidence["provider_code"] == "invalid_json_schema"
     assert row.evidence["parameter"] == "text.format"
     assert "private" not in str(row.evidence) and "sk-secret" not in str(row.evidence)
+
+
+async def test_openai_test_failure_returns_and_audits_diagnostics(admin_client, db, monkeypatch):
+    import httpx
+
+    from apps.api import x_routes
+    from packages.providers import market_research
+
+    monkeypatch.setattr(settings(), "openai_api_key", SecretStr("sk-privatekey"))
+    monkeypatch.setattr(x_routes.client, "set", AsyncMock(return_value=True))
+    error = market_research.response_error(
+        httpx.Response(
+            400,
+            headers={"x-request-id": "req_test"},
+            json={
+                "error": {
+                    "code": "unsupported_parameter",
+                    "param": "tools",
+                    "message": "Unsupported parameter: tools sk-privatekey",
+                }
+            },
+        )
+    )
+    monkeypatch.setattr(market_research, "connection_test", AsyncMock(side_effect=error))
+    result = await admin_client.post("/api/v1/admin/x/openai-test")
+    assert result.status_code == 200
+    assert result.json()["openai_diagnostics"]["parameter"] == "tools"
+    assert "sk-privatekey" not in result.text
+    assert await db.scalar(select(m.Audit.id).where(m.Audit.action == "x.openai_test_failed"))
+
+
+async def test_market_saved_draft_autoqueues_without_paid_research(db, draft_setup, monkeypatch):
+    _, _, account = draft_setup
+    account.auto_publish = True
+    account.schedules = {"MARKET_DAILY": {"enabled": True, "time": "08:45", "auto_publish": True}}
+    row = m.XPost(
+        kind="MARKET_DAILY",
+        trading_date=m.now().date(),
+        dedupe_key=f"MARKET_DAILY:{m.now().date()}:market",
+        status="DRAFT",
+        content="Saved research",
+        evidence={},
+    )
+    db.add(row)
+    await db.commit()
+    validate = AsyncMock()
+    generate = AsyncMock(side_effect=AssertionError("Must not repeat research"))
+    monkeypatch.setattr(service, "validate_post", validate)
+    monkeypatch.setattr(service, "generate_market_brief", generate)
+    assert (await service.generate_scheduled(db, "MARKET_DAILY"))[0].status == "QUEUED"
+    validate.assert_awaited_once()
+    assert row.approved_at is None
+    assert not await service.generate_scheduled(db, "MARKET_DAILY")

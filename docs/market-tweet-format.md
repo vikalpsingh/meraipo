@@ -84,10 +84,34 @@ specific cause. OpenAI supports a subset of JSON Schema:
 https://developers.openai.com/api/docs/guides/structured-outputs
 
 Future failures retain allowlisted provider error codes, known parameter groups and a
-validated request ID in private admin evidence. Raw provider messages, prompts, headers,
-API keys and account details are not stored. Historical 400 messages now explain the
+validated request ID in private admin evidence. Recognized request-validation messages
+are bounded and credential-redacted; arbitrary error messages, prompts and headers
+are not retained. Historical 400 messages now explain the
 missing diagnostics rather than suggesting that market evidence was unavailable.
 
 Deploy API and worker together, then use the next eligible market-generation request
 under the existing daily research limit. There is no automatic retry or limit reset.
 No environment changes are required. A live successful generation remains unverified.
+
+## Market automation and diagnostic testing
+
+Global automation and the market tab's auto-publish switch must both be enabled,
+with the schedule enabled and tab unpaused. Market opt-in retains the successful
+approved market-post prerequisite. An unattempted saved daily draft is revalidated
+at schedule time and queued without repeating paid research. Failed/uncertain posts
+are not retried automatically. Existing spending and freshness checks still apply.
+
+In MeraAdmin → X publishing → Market updates:
+1. Test OpenAI connection for a small text-only request (five-minute cooldown).
+2. Test today's market research for the actual search/schema pipeline (one paid
+   test per day, separate from scheduled research). Testing never publishes to X.
+3. View saved market response and diagnostics for today's scheduled and test runs.
+   Retained output is unverified model text, bounded to 12,000 characters and
+   credential-redacted. HTTP status, request ID, model and schema fingerprint help
+   correlate validation errors. Raw reasoning and authorization headers are omitted.
+4. Review the valid draft and use the existing approval/publish controls for testing.
+
+Connection failures are stored in admin audit logs. Provider rejection and response
+validation failures emit structured worker log entries without full output text.
+Deploy API, worker and web for these changes; the database needs no migration.
+Rollback code independently, and pause the market tab before troubleshooting production.

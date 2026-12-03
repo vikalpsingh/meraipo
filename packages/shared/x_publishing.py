@@ -227,6 +227,23 @@ async def generate_scheduled(db, kind, manual=False):
     for ipo_id in ids:
         key = f"{kind}:{local.date()}:{ipo_id or 'market'}"
         row = await db.scalar(select(m.XPost).where(m.XPost.dedupe_key == key))
+        if (
+            row
+            and kind == "MARKET_DAILY"
+            and not manual
+            and a.auto_publish
+            and config.get("auto_publish", False)
+            and row.status == "DRAFT"
+            and row.attempts == 0
+        ):
+            # Reuse and revalidate saved research; never make a second paid request.
+            try:
+                await validate_post(db, row)
+                row.status = "QUEUED"
+            except x_api.XError as exc:
+                row.status, row.error_code = "BLOCKED", exc.code
+            await db.commit()
+            return [row]
         refreshed = False
         if (
             row
@@ -241,7 +258,16 @@ async def generate_scheduled(db, kind, manual=False):
                 and str(ipo.source_timestamp) != row.evidence.get("source_timestamp")
             )
         if row and not (
-            (manual or refreshed)
+            (
+                manual
+                or refreshed
+                or (
+                    not manual
+                    and a.auto_publish
+                    and config.get("auto_publish", False)
+                    and row.status == "DRAFT"
+                )
+            )
             and kind in ("IPO_OPENING", "IPO_CLOSING")
             and row.status in ("BLOCKED", "DRAFT", "FAILED")
             and row.attempts == 0

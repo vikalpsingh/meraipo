@@ -53,6 +53,7 @@ export function XControlCenter({ csrf }: { csrf: string }) {
     elapsed_ms: number;
   } | null>(null);
   const [testReviewed, setTestReviewed] = useState(false);
+  const [openaiDiagnostics, setOpenaiDiagnostics] = useState<Record<string, unknown> | null>(null);
   const [publishingTest, setPublishingTest] = useState(false);
   const [review, setReview] = useState<{
     kind: Kind;
@@ -96,6 +97,7 @@ export function XControlCenter({ csrf }: { csrf: string }) {
         body: JSON.stringify(body || {}),
       });
       const result = await r.json();
+      if (result.openai_diagnostics) setOpenaiDiagnostics(result.openai_diagnostics);
       if (!r.ok) throw new Error(result.error?.message || result.detail || 'X action failed.');
       if (result.review) setReview(result.review);
       if (result.test_id) setContentTestId(result.test_id);
@@ -425,12 +427,37 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                   disabled={busy || publishingTest || !data.openai_configured}
                   onClick={() => {
                     setOpenaiTest(null);
+                    setOpenaiDiagnostics(null);
                     setTestReviewed(false);
                     void action('openai-test');
                   }}
                 >
                   Test OpenAI connection
                 </button>
+                <button
+                  disabled={busy || !data.openai_configured}
+                  onClick={() => void action('content-test', { kind: 'MARKET_DAILY' })}
+                >
+                  Test today's market research · draft only
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => void action('review', { kind: 'MARKET_DAILY' })}
+                >
+                  View saved market response and diagnostics
+                </button>
+                <p>
+                  One paid market-research test per day, separate from scheduled research. Inspect
+                  the saved response below before approving a first market post.
+                </p>
+                {openaiDiagnostics && (
+                  <div role="status">
+                    <h4>OpenAI test diagnostics · no X post sent</h4>
+                    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                      {JSON.stringify(openaiDiagnostics, null, 2)}
+                    </pre>
+                  </div>
+                )}
                 {openaiTest && (
                   <>
                     <p>
