@@ -61,9 +61,10 @@ export function ListingGainSubscription({
               strokeLinejoin="round"
             />
           </svg>
-          <h3>Current open IPOs · GMP potential</h3>
+          <h3>Open IPOs · understand the possible gain</h3>
           <p className="signup-risk">
-            Latest recorded GMP, not a live quote or realised listing gain.
+            GMP (grey market premium) is an unofficial extra price quoted before shares start
+            trading on the stock exchange. It can change and does not guarantee a profit.
           </p>
           {[
             ['Mainboard', 15000],
@@ -79,18 +80,20 @@ export function ListingGainSubscription({
             const percent = best ? (best.gmp! / best.price_high!) * 100 : null;
             return (
               <div className="signup-example" key={board}>
-                <span>
-                  {board} · illustrative {money(Number(budget))}
-                </span>
+                <span>{board === 'SME' ? 'SME · smaller-company IPOs' : 'Mainboard IPOs'}</span>
                 {best && percent !== null ? (
                   <>
                     <strong>{best.name}</strong>
+                    <p>Example investment: {money(Number(budget))}</p>
                     <p>
-                      <b>{money((Number(budget) * percent) / 100)}</b> hypothetical gain ·{' '}
-                      {percent.toFixed(1)}% GMP
+                      Example gain: <b>{money((Number(budget) * percent) / 100)}</b>
+                    </p>
+                    <p>
+                      Based on a {percent.toFixed(2)}% GMP above the IPO upper price. This gain
+                      would apply only if the shares start trading at that premium.
                     </p>
                     <small>
-                      Recorded{' '}
+                      GMP last updated:{' '}
                       {new Date(best.gmp_timestamp!).toLocaleString('en-IN', {
                         timeZone: 'Asia/Kolkata',
                       })}{' '}
@@ -98,15 +101,21 @@ export function ListingGainSubscription({
                     </small>
                   </>
                 ) : (
-                  <p>No fresh positive GMP available for currently open IPOs.</p>
+                  <p>
+                    We don’t have a recent GMP above the IPO price for an open {board} IPO, so we
+                    can’t show a gain example yet. This does not mean the gain will be zero.
+                  </p>
                 )}
               </div>
             );
           })}
           <p className="signup-risk">
-            Highest fresh positive GMP % among currently open IPOs, per board. Examples use a
-            hypothetical budget × GMP %, not an actual lot or minimum application. Allotment is not
-            assured; fees excluded. GMP can fall and losses are possible.
+            Each example shows the open IPO with the highest positive GMP percentage updated within
+            12 hours in its group. The example investments of ₹15,000 and ₹2,50,000 are for
+            explanation only; check the IPO’s lot size and minimum application amount before
+            applying. Example gain = example investment × GMP percentage, before fees. You may not
+            receive shares. The actual listing price can be lower than the IPO price, and you could
+            lose money.
           </p>
         </aside>
         <EmailSubscription />

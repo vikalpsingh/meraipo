@@ -2533,7 +2533,7 @@ body:has(.company-preview[open]) {
 .signup-example { border: 1px solid #ffffff30; background: #ffffff0c; border-radius: 12px; padding: 14px; margin: 12px 0; }
 .signup-example > span, .signup-example small { display: block; font-size: 11px; color: #c3ded6; }
 .signup-example strong { display: block; margin-top: 8px; }
-.signup-example p { margin: 8px 0; font-size: 13px; }
+.signup-story .signup-example p { margin: 8px 0; font-size: 13px; line-height: 1.55; color: #e8fff4; }
 .signup-example b { font-size: 23px; color: #c7f6ab; }
 .signup-risk { font-size: 11px; line-height: 1.6; color: #cde6de; }
 .subscription-dialog .email-signup { padding: 24px; border: 0; border-radius: 0; box-shadow: none; }
