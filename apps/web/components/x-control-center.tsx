@@ -381,6 +381,66 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 </tbody>
               </table>
             </div>
+            {review && (
+              <section aria-label="Pulled content for review" className="panel">
+                <h3>
+                  {review.kind === 'MARKET_DAILY'
+                    ? 'Market research'
+                    : review.kind === 'IPO_CLOSING'
+                      ? "Today's closing IPOs"
+                      : "Today's opening IPOs"}{' '}
+                  · review only
+                </h3>
+                <p>
+                  These previews use stored application data. Pull does not publish or create
+                  drafts. For IPOs, Generate next eligible draft creates one company draft at a
+                  time; repeat for the next IPO. Blocked previews show the checks that need
+                  attention.
+                </p>
+                {!review.items.length && (
+                  <p>
+                    No stored content found for today. Check IPO dates or generate the first market
+                    draft.
+                  </p>
+                )}
+                {review.items.map((item, i) => (
+                  <article key={i}>
+                    <h4>{item.title}</h4>
+                    <p style={{ whiteSpace: 'pre-wrap' }}>{item.content}</p>
+                    {Object.keys(item.checks).length > 0 && (
+                      <div className="admin-table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Publishing requirement</th>
+                              <th>Result</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {Object.entries(item.checks).map(([name, passed]) => (
+                              <tr key={name}>
+                                <td>{name}</td>
+                                <td>{passed ? 'Passed' : 'Needs attention'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    <dl>
+                      {Object.entries(item.evidence).map(([name, value]) => (
+                        <div key={name}>
+                          <dt>{name}</dt>
+                          <dd style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+                            {typeof value === 'string' ? value : JSON.stringify(value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </article>
+                ))}
+              </section>
+            )}
             {contentTestId &&
               data.posts
                 .filter((post) => post.id === contentTestId)
@@ -572,66 +632,6 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 interrupted research is not automatically charged again. Review source dates and all
                 figures before approval.
               </p>
-            )}
-            {review && (
-              <section aria-label="Pulled content for review" className="panel">
-                <h3>
-                  {review.kind === 'MARKET_DAILY'
-                    ? 'Market research'
-                    : review.kind === 'IPO_CLOSING'
-                      ? "Today's closing IPOs"
-                      : "Today's opening IPOs"}{' '}
-                  · review only
-                </h3>
-                <p>
-                  Pull reads saved application data without publishing or making a paid research
-                  request. ChatGPT chat content is not imported. Generate creates a draft for
-                  approval; each daily research run permits at most one regeneration for malformed
-                  output. HTTP failures and uncertain requests are not retried.
-                </p>
-                {!review.items.length && (
-                  <p>
-                    No stored content found for today. Check IPO dates or generate the first market
-                    draft.
-                  </p>
-                )}
-                {review.items.map((item, i) => (
-                  <article key={i}>
-                    <h4>{item.title}</h4>
-                    <p style={{ whiteSpace: 'pre-wrap' }}>{item.content}</p>
-                    {Object.keys(item.checks).length > 0 && (
-                      <div className="admin-table-scroll">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Publishing requirement</th>
-                              <th>Result</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {Object.entries(item.checks).map(([name, passed]) => (
-                              <tr key={name}>
-                                <td>{name}</td>
-                                <td>{passed ? 'Passed' : 'Needs attention'}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                    <dl>
-                      {Object.entries(item.evidence).map(([name, value]) => (
-                        <div key={name}>
-                          <dt>{name}</dt>
-                          <dd style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
-                            {typeof value === 'string' ? value : JSON.stringify(value)}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </article>
-                ))}
-              </section>
             )}
             <label>
               <input

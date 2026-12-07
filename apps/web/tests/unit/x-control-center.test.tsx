@@ -375,3 +375,32 @@ it('pauses the selected tab without changing other schedules', async () => {
   );
   expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/schedule'))).toBe(false);
 });
+
+it('shows both closing IPO previews beside the schedule controls', async () => {
+  const items = ['Encube Ethicals Limited', 'Vishwas Refoils & Consumer Limited'].map((title) => ({
+    title,
+    content: `IPO closes today: ${title}`,
+    checks: {},
+    evidence: {},
+  }));
+  const fetcher = vi
+    .fn()
+    .mockImplementation(async (_url, options) => ({
+      ok: true,
+      json: async () =>
+        options?.method === 'POST' ? { review: { kind: 'IPO_CLOSING', items } } : overview,
+    }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<XControlCenter csrf="token" />);
+  const row = (await screen.findByText('IPO closing day · image included')).closest('tr')!;
+  fireEvent.click(
+    Array.from(row.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Pull content for review',
+    )!,
+  );
+  const preview = await screen.findByRole('region', { name: 'Pulled content for review' });
+  expect(preview).toHaveTextContent('IPO closes today: Encube Ethicals Limited');
+  expect(preview).toHaveTextContent('IPO closes today: Vishwas Refoils & Consumer Limited');
+  expect(row.closest('table')!.parentElement!.nextElementSibling).toBe(preview);
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+});

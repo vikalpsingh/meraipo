@@ -629,12 +629,24 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
             checks, source = await service.public_ipo_review(
                 db, ipo, dates, closing=data.kind == "IPO_CLOSING"
             )
+            try:
+                content, _ = await service.public_ipo_snapshot(
+                    db, ipo.id, closing=data.kind == "IPO_CLOSING"
+                )
+                preview_status = "Ready for draft generation"
+            except x_api.XError as exc:
+                failed = ", ".join(name for name, passed in checks.items() if not passed)
+                content = f"Preview blocked: {exc.code}." + (f" Check: {failed}." if failed else "")
+                preview_status = exc.code
             items.append(
                 {
                     "title": company.name,
-                    "content": f"Opening {dates.open_date}; closing {dates.close_date}; IPO upper band: {ipo.price_high}",
+                    "content": content,
                     "checks": checks,
                     "evidence": {
+                        "preview_status": preview_status,
+                        "opening_date": str(dates.open_date),
+                        "closing_date": str(dates.close_date),
                         "source": source,
                         "source_timestamp": str(ipo.source_timestamp),
                     },
@@ -668,7 +680,7 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
                 }
             )
     return {
-        "message": "Stored content loaded for review. No email, X post or paid research request was sent.",
+        "message": f"{len(items)} item(s) loaded for review. No email, X post or paid research request was sent.",
         "review": {"kind": data.kind, "items": items},
     }
 

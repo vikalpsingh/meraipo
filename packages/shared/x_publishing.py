@@ -664,7 +664,13 @@ async def public_ipo_review(db, ipo, dates, closing=False, current=False):
             and source.startswith("https://")
             and any(
                 host == d or host.endswith("." + d)
-                for d in ("nseindia.com", "bseindia.com", "ipoalerts.in", "ipowatch.in")
+                for d in (
+                    "nseindia.com",
+                    "nseindia.in",
+                    "bseindia.com",
+                    "ipoalerts.in",
+                    "ipowatch.in",
+                )
             )
         ),
         "Fresh feed": bool(

@@ -1275,3 +1275,52 @@ async def test_market_saved_draft_autoqueues_without_paid_research(db, draft_set
     validate.assert_awaited_once()
     assert row.approved_at is None
     assert not await service.generate_scheduled(db, "MARKET_DAILY")
+
+
+async def test_two_closing_ipo_previews_and_generation(db, draft_setup, monkeypatch):
+    from apps.api.x_routes import GenerateInput, review_sources
+
+    _, ipo, account = draft_setup
+    day = m.now().astimezone(service.IST).date()
+    dates = await db.scalar(select(m.IPODate).where(m.IPODate.ipo_id == ipo.id))
+    dates.open_date, dates.close_date = day - timedelta(days=4), day
+    guide = await db.scalar(select(m.ApplicantGuide).where(m.ApplicantGuide.ipo_id == ipo.id))
+    guide.source_url = "https://www.nseindia.in/market-data/issue-information"
+    company = m.Company(name="Second Closing IPO", slug="second-closing", is_demo=False)
+    db.add(company)
+    await db.flush()
+    second = m.IPO(
+        company_id=company.id,
+        status="OPEN",
+        source_provider="IPOALERTS",
+        source_timestamp=m.now(),
+        price_high=90,
+    )
+    db.add(second)
+    await db.flush()
+    db.add(m.IPODate(ipo_id=second.id, open_date=day - timedelta(days=4), close_date=day))
+    account.schedules = {"IPO_CLOSING": {"enabled": True, "time": "08:45", "auto_publish": True}}
+    account.auto_publish = True
+    await db.commit()
+    sender = AsyncMock(side_effect=AssertionError("Review must not publish"))
+    monkeypatch.setattr(x_api, "request", sender)
+    review = await review_sources(GenerateInput(kind="IPO_CLOSING"), auth=None, db=db)
+    items = review["review"]["items"]
+    assert len(items) == 2
+    assert all("IPO closes today" in item["content"] for item in items)
+    assert all(all(item["checks"].values()) for item in items)
+    assert not (await review_sources(GenerateInput(kind="IPO_OPENING"), auth=None, db=db))[
+        "review"
+    ]["items"]
+    sender.assert_not_awaited()
+    monkeypatch.setattr(service, "opening_image", AsyncMock(return_value=b"preview"))
+    first = (await service.generate_scheduled(db, "IPO_CLOSING"))[0]
+    other = (await service.generate_scheduled(db, "IPO_CLOSING"))[0]
+    assert first.id != other.id and first.status == other.status == "QUEUED"
+    assert not await service.generate_scheduled(db, "IPO_CLOSING")
+    second.source_timestamp = m.now() - timedelta(days=10)
+    await db.commit()
+    review = await review_sources(GenerateInput(kind="IPO_CLOSING"), auth=None, db=db)
+    blocked = next(item for item in review["review"]["items"] if item["title"] == company.name)
+    assert "Preview blocked: IPO_PUBLIC_SOURCE_NOT_READY" in blocked["content"]
+    assert "Fresh feed" in blocked["content"]
