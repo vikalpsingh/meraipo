@@ -58,7 +58,8 @@ async def collect(db):
     roots = [
         r
         for r in candidates
-        if r.evidence.get("morning_format") == "morning-v1" and not r.evidence.get("thread_parent")
+        if r.evidence.get("morning_format") in {"morning-v1", "morning-v2"}
+        and not r.evidence.get("thread_parent")
     ][:30]
     if not roots:
         return {"status": "NO_ROOTS"}
@@ -115,11 +116,16 @@ async def summary(db):
     roots = [
         p
         for p in posts
-        if p.evidence.get("morning_format") == "morning-v1" and not p.evidence.get("thread_parent")
+        if p.evidence.get("morning_format") in {"morning-v1", "morning-v2"}
+        and not p.evidence.get("thread_parent")
     ]
+    active_format = roots[-1].evidence["morning_format"] if roots else "morning-v2"
+    roots = [r for r in roots if r.evidence["morning_format"] == active_format]
+    root_ids = {r.id for r in roots}
     snapshots = (
         await db.scalars(select(m.XMetricSnapshot).order_by(m.XMetricSnapshot.observed_date))
     ).all()
+    snapshots = [s for s in snapshots if s.root_id in root_ids]
     latest = {s.root_id: s for s in snapshots}
     followers = [
         s.metrics["followers"] for s in snapshots if s.metrics.get("followers") is not None
@@ -184,7 +190,7 @@ async def summary(db):
         else None
     )
     return {
-        "format_version": "morning-v1",
+        "format_version": active_format,
         "completed_sessions": sessions,
         "evaluation_after": 30,
         "evaluation_status": "READY_FOR_REVIEW" if sessions >= 30 else "COLLECTING",

@@ -67,6 +67,7 @@ class Observation(Point):
         "declines",
         "gift_level",
         "gift_premium",
+        "repo_rate",
     ]
     previous_value: Decimal | None = None
 
@@ -100,16 +101,41 @@ class Inputs(BaseModel):
     worst_sector: Point | None
 
 
+class DraftTweet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sequence: int = Field(ge=1, le=4)
+    category: Literal["INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK"]
+    text: str = Field(max_length=2000)
+
+
 class Brief(BaseModel):
     model_config = ConfigDict(extra="forbid")
     data: Inputs
     intelligence: Intelligence | None = None
+    publication_status: (
+        Literal["READY", "INSUFFICIENT_DATA", "SKIP_WEEKEND", "HOLIDAY_UPDATE", "VALIDATION_FAILED"]
+        | None
+    ) = None
+    report_date: date | None = None
+    tweets: list[DraftTweet] = Field(default_factory=list, max_length=4)
     tweet: str = Field(max_length=2000)
     market_bias: Literal[
         "POSITIVE", "CAUTIOUS_POSITIVE", "NEUTRAL", "CAUTIOUS_NEGATIVE", "NEGATIVE"
     ]
     character_count: int
     data_warnings: list[str] = Field(max_length=12)
+
+
+def global_max_age(point, now):
+    """Friday US close remains relevant on Monday; do not relax Asian live readings."""
+    local = now.astimezone(IST)
+    friday_close = (
+        local.weekday() == 0
+        and point.trading_date == local.date() - timedelta(days=3)
+        and point.context in ("close", "previous_close")
+        and point.label in ("Dow", "Nasdaq", "S&P 500")
+    )
+    return timedelta(hours=96 if friday_close else 48)
 
 
 def context(now):
@@ -221,7 +247,7 @@ def render(data, now, sources):
         elif key == "global_cue" and (
             point.label not in ("Dow", "Nasdaq", "S&P 500", "Nikkei", "Hang Seng")
             or point.change_pct is None
-            or now - point.as_of > timedelta(hours=48)
+            or now - point.as_of > global_max_age(point, now)
         ):
             why = "unverified or stale global cue"
         if why:

@@ -1,4 +1,19 @@
-# MeraIPO Morning Market Brief — morning-v1
+# MeraIPO Morning Market Brief — morning-v2
+
+## December 7 prompt revision
+
+New research uses `packages/providers/prompts/morning_market_v2.txt`, adapted to
+our strict API schema. READY requires four ordered draft tweets; insufficient
+evidence returns an empty tweet list. The server validates and rebuilds public
+copy independently. The fourth post is Market Outlook, without MeraIPO branding
+or a website link. New threads contain no URLs. Legacy drafts retain their format.
+
+RBI repo rate is a separate observation, never GDP. Friday US closes remain
+eligible on Monday; Asian live readings retain shorter freshness limits. Analytics
+evaluate each format separately. Deploy API and worker images together, then
+generate a new eligible test draft. Saved responses are not rerun automatically.
+No migration is required for this revision. Roll back both images together.
+
 
 ## Architecture and implementation
 
@@ -44,7 +59,7 @@ PARTIAL until the final reply succeeds, then PUBLISHED with a completion timesta
 The unique dedupe key scopes the report to date/type for the single @MeraIPO account.
 No generic multi-account publishing is introduced.
 
-Four cards are preferred: India, global, sectors, outlook/events. Three are used if
+For legacy morning-v1 only, four cards are preferred: India, global, sectors, outlook/events. Three are used if
 verified extra outlook/event observations are absent. India requires Nifty and
 Sensex, plus global and sector evidence for the remaining cards. The first post
 labels previous closes and supplies a cautious opening bias from available cues.

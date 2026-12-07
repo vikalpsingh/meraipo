@@ -305,3 +305,124 @@ async def test_stage_configuration_order(admin_client, monkeypatch):
     assert (
         await admin_client.post("/api/v1/admin/x/schedule", json={**valid, "time": "09:30"})
     ).status_code == 422
+
+
+def test_v2_four_posts_without_final_brand_or_link(evidence):
+    evidence["morning_format"] = "morning-v2"
+    parts, report = build(evidence, NOW)
+    assert len(parts) == 4
+    assert report["format_version"] == "morning-v2"
+    assert parts[3].startswith("Market Outlook")
+    assert "meraipo" not in parts[3].lower()
+    assert all("https://" not in p and service.weighted_length(p) <= 280 for p in parts)
+    evidence["intelligence"] = {}
+    with pytest.raises(x_api.XError, match="OUTLOOK_INSUFFICIENT_DATA"):
+        build(evidence, NOW)
+
+
+def test_monday_us_close_and_repo_rate(evidence):
+    monday = datetime(2026, 12, 7, 9, 5, tzinfo=IST)
+    evidence["morning_format"] = "morning-v2"
+    for point in evidence["data"].values():
+        if isinstance(point, dict):
+            point.update(trading_date="2026-12-04", as_of="2026-12-04T16:10:00+05:30")
+    evidence["data"]["global_cue"].update(as_of="2026-12-04T16:00:00-05:00", change_pct=-2.37)
+    evidence["intelligence"] = {
+        "observations": [
+            {
+                "metric": "repo_rate",
+                "value": 6,
+                "change_pct": None,
+                "as_of": "2026-12-04T10:05:00+05:30",
+                "trading_date": "2026-12-04",
+                "source": SOURCE,
+                "verified": True,
+                "context": "release",
+                "label": "RBI repo rate",
+            }
+        ]
+    }
+    parts, _ = build(evidence, monday)
+    assert "cautious" in parts[0]
+    assert "Nasdaq" in parts[1]
+    assert "RBI repo rate" in parts[3]
+    evidence["data"]["global_cue"]["trading_date"] = "2026-12-03"
+    evidence["data"]["global_cue"]["as_of"] = "2026-12-03T16:00:00-05:00"
+    with pytest.raises(x_api.XError, match="GLOBAL_OR_SECTORS"):
+        build(evidence, monday)
+
+
+def test_v2_prompt_schema_and_empty_insufficient_response(evidence):
+    import json
+
+    from packages.providers.market_research import MARKET_PROMPT, research_schema, validate_result
+    from packages.shared.market_brief import Brief, Inputs
+
+    assert "repo_rate" in research_schema()["$defs"]["Observation"]["properties"]["metric"]["enum"]
+    assert "four" in MARKET_PROMPT.lower()
+    result = Brief(
+        data=Inputs(**{key: None for key in Inputs.model_fields}),
+        tweet="",
+        market_bias="NEUTRAL",
+        character_count=0,
+        publication_status="INSUFFICIENT_DATA",
+        report_date=NOW.date(),
+        data_warnings=["Missing verified sector observations"],
+    ).model_dump(mode="json")
+    payload = {
+        "status": "completed",
+        "output": [
+            {"type": "web_search_call", "action": {"sources": [{"url": SOURCE}]}},
+            {"type": "message", "content": [{"type": "output_text", "text": json.dumps(result)}]},
+        ],
+    }
+    text, review = validate_result(payload, NOW)
+    assert text == "SKIP_POST"
+    assert review["publication_status"] == "INSUFFICIENT_DATA" and review["tweets"] == []
+
+
+@pytest.mark.parametrize("bad", ["brand", "url", "missing", "order", None])
+def test_v2_ready_response_contract(evidence, bad):
+    import json
+
+    from packages.providers.market_research import validate_result
+
+    categories = ["INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK"]
+    tweets = [
+        {"sequence": i + 1, "category": category, "text": f"8 Dec 2026 {i + 1}/4 Verified preview"}
+        for i, category in enumerate(categories)
+    ]
+    if bad == "brand":
+        tweets[3]["text"] += " MeraIPO"
+    elif bad == "url":
+        tweets[3]["text"] += " https://www.meraipo.com/"
+    elif bad == "missing":
+        tweets.pop()
+    elif bad == "order":
+        tweets.reverse()
+    data = {key: evidence["data"].get(key) for key in Inputs.model_fields}
+    result = dict(
+        data=data,
+        intelligence=evidence["intelligence"],
+        tweets=tweets,
+        publication_status="READY",
+        report_date=str(NOW.date()),
+        tweet="",
+        market_bias="NEUTRAL",
+        character_count=0,
+        data_warnings=[],
+    )
+    payload = {
+        "status": "completed",
+        "output": [
+            {"type": "web_search_call", "action": {"sources": [{"url": SOURCE}]}},
+            {"type": "message", "content": [{"type": "output_text", "text": json.dumps(result)}]},
+        ],
+    }
+    if bad:
+        with pytest.raises(x_api.XError, match="AI_RESEARCH_INVALID"):
+            validate_result(payload, NOW)
+    else:
+        _, review = validate_result(payload, NOW)
+        assert review["morning_format"] == "morning-v2"
+        assert len(review["proposed_tweets"]) == 4

@@ -525,7 +525,7 @@ async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_se
                 db,
                 row,
                 text,
-                {**evidence, "model": "deterministic regeneration"},
+                {**row.evidence, **evidence, "model": "deterministic regeneration"},
                 prepare_thread=bool(row.evidence.get("thread_parts")),
             )
         except x_api.XError as exc:

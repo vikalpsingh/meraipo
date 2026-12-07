@@ -5,7 +5,15 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from packages.providers.x_api import XError
-from packages.shared.market_brief import IST, SECTORS, Intelligence, Observation, Point, rerender
+from packages.shared.market_brief import (
+    IST,
+    SECTORS,
+    Intelligence,
+    Observation,
+    Point,
+    global_max_age,
+    rerender,
+)
 
 BRAND = "MeraIPO Morning Market Brief"
 VERSION = "morning-v1"
@@ -56,6 +64,7 @@ LABELS = {
     "declines": "Declines",
     "gift_level": "GIFT Nifty",
     "gift_premium": "GIFT vs spot pts",
+    "repo_rate": "RBI repo rate %",
 }
 EVENTS = {
     "RBI_POLICY": "RBI policy",
@@ -97,6 +106,10 @@ def validated(evidence, now):
         )
         if p.metric.startswith("gift") or p.metric in {"nikkei", "hang_seng"}:
             age = timedelta(minutes=60)
+        if p.metric in ("dow", "nasdaq", "sp500"):
+            age = global_max_age(p.model_copy(update={"label": LABELS[p.metric]}), now)
+        if p.metric == "repo_rate":
+            age = timedelta(hours=96)
         okay = (
             p.verified
             and source_ok(p.source, sources)
@@ -111,6 +124,8 @@ def validated(evidence, now):
         )
         if p.metric in {"fii", "dii", "vix", "bank_nifty", "advances", "declines"}:
             okay = okay and str(p.trading_date) == core["previous_session"]
+        if p.metric == "repo_rate":
+            okay = okay and p.context == "release" and 0 <= p.value <= 100 and p.change_pct is None
         if p.previous_value is not None and p.change_pct is not None:
             okay = (
                 okay
@@ -166,12 +181,31 @@ def build(evidence, now):
     if not globals_ or len(sectors) < 2:
         raise XError("MORNING_GLOBAL_OR_SECTORS_MISSING")
     extras = [
-        points[k] for k in ("brent", "usd_inr", "gold_usd", "us10y", "fii", "dii") if k in points
+        points[k]
+        for k in ("repo_rate", "brent", "usd_inr", "gold_usd", "us10y", "fii", "dii")
+        if k in points
     ]
     count = 4 if events or extras else 3
+    v2 = evidence.get("morning_format") == "morning-v2"
+    if v2 and count != 4:
+        failure = XError("MORNING_OUTLOOK_INSUFFICIENT_DATA")
+        failure.review = {
+            "publication_status": "INSUFFICIENT_DATA",
+            "tweets": [],
+            "reason": "Four posts require verified outlook/event observations; no filler is generated.",
+        }
+        raise failure
     day = now.astimezone(IST)
 
     def heading(i, name):
+        if v2:
+            title = {
+                "India": BRAND,
+                "Global": "Global Market Pulse",
+                "Sectors": "India Sector Watch",
+                "Outlook": "Market Outlook",
+            }[name]
+            return f"{title}\n{day.day} {day:%b %Y} · {i}/{count}"
         return f"{BRAND}\n{day.day} {day:%b %Y} · {i}/{count} · {name}"
 
     cue = points.get("gift_premium")
@@ -214,12 +248,14 @@ def build(evidence, now):
     outlook += [
         f"{LABELS[p.metric]} {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b}" for p in extras
     ]
+    if v2:
+        outlook.append("Watch incoming data; direction is not assured.")
     sections = [("India", india), ("Global", global_lines), ("Sectors", sector_lines)]
     if count == 4:
         sections.append(("Outlook", outlook))
     parts = []
     for i, (name, lines) in enumerate(sections, 1):
-        suffix = ("\n" + URL) if i == count else ""
+        suffix = ("\n" + URL) if i == count and not v2 else ""
         text = heading(i, name)
         for line in lines:
             if weighted_length(text + "\n" + line + suffix) <= 280:
@@ -233,7 +269,7 @@ def build(evidence, now):
         "generated_at_ist": day.isoformat(),
         "market_status": "TRADING_DAY",
         "publication_status": "READY",
-        "format_version": VERSION,
+        "format_version": "morning-v2" if v2 else VERSION,
         "market_sentiment": bias,
         "data_quality": {
             "core_data_verified": True,
