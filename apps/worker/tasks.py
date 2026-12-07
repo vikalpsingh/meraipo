@@ -45,6 +45,9 @@ celery.conf.beat_schedule["x-daily-market-feed"] = {
 celery.conf.beat_schedule["x-publish-outbox"] = {
     "task": "meraipo.x_outbox", "schedule": crontab(minute="*"),
 }
+celery.conf.beat_schedule["x-market-metrics"] = {
+    "task": "meraipo.x_metrics", "schedule": crontab(hour=18, minute=0),
+}
 
 # Independent email outbox; disabled unless explicitly configured.
 celery.conf.beat_schedule["email-alert-outbox"] = {

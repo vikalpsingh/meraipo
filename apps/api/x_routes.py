@@ -46,6 +46,8 @@ def configured():
 
 @router.get("")
 async def overview(auth=Depends(admin), db=Depends(get_session)):
+    from packages.shared.x_metrics import summary
+
     a = await service.account(db)
     rows = (await db.scalars(select(m.XPost).order_by(m.XPost.created_at.desc()).limit(50))).all()
     today = m.now().astimezone(service.IST).date()
@@ -67,6 +69,7 @@ async def overview(auth=Depends(admin), db=Depends(get_session)):
     await db.commit()
     return {
         "schedules": service.schedules(a),
+        "market_analytics": await summary(db),
         "openai_configured": bool(settings().openai_api_key.get_secret_value()),
         "enabled": settings().x_enabled,
         "connected": bool(a.tokens),
@@ -255,6 +258,8 @@ class ScheduleInput(BaseModel):
     kind: Literal["MARKET_DAILY", "IPO_OPENING", "IPO_CLOSING", "RESULTS_DAILY"]
     enabled: StrictBool
     time: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    research_time: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    validation_time: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
 @router.post("/schedule")
@@ -263,6 +268,35 @@ async def save_schedule(data: ScheduleInput, auth=Depends(admin), db=Depends(get
         a = await service.account(db)
         value = service.schedules(a)
         value[data.kind] = {**value[data.kind], "enabled": data.enabled, "time": data.time}
+        if data.kind == "MARKET_DAILY":
+            for key in ("research_time", "validation_time"):
+                if key in data.model_fields_set:
+                    if getattr(data, key) is None:
+                        value[data.kind].pop(key, None)
+                    else:
+                        value[data.kind][key] = getattr(data, key)
+
+            def minutes(clock):
+                return int(clock[:2]) * 60 + int(clock[3:])
+
+            publish_at = minutes(data.time)
+            research_at = (
+                minutes(value[data.kind]["research_time"])
+                if value[data.kind].get("research_time")
+                else publish_at - 10
+            )
+            validation_at = (
+                minutes(value[data.kind]["validation_time"])
+                if value[data.kind].get("validation_time")
+                else publish_at - 5
+            )
+            if (
+                not 0 <= research_at < validation_at < publish_at < 9 * 60 + 15
+                or publish_at - research_at > 60
+            ):
+                raise HTTPException(
+                    422, "Use research < validation < publishing before 09:15 IST, within one hour."
+                )
         a.schedules = value
         audit(db, auth, "schedule_changed", data.kind)
         await db.commit()
@@ -396,6 +430,77 @@ class ManualDraftInput(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+class ThreadEditInput(BaseModel):
+    parts: list[str] = Field(min_length=3, max_length=4)
+
+
+@router.post("/{post_id}/thread-edit")
+async def edit_thread(
+    post_id: str, data: ThreadEditInput, auth=Depends(admin), db=Depends(get_session)
+):
+    from packages.shared.morning_brief import build, validate_edits
+
+    async with service.operation_lock():
+        row = await db.get(m.XPost, post_id)
+        if (
+            not row
+            or row.attempts
+            or row.evidence.get("thread_parent")
+            or row.status not in ("DRAFT", "APPROVED")
+            or not row.evidence.get("morning_format")
+        ):
+            raise HTTPException(409, "Only an unattempted morning thread can be edited.")
+        try:
+            canonical, _ = build(row.evidence, m.now())
+            validate_edits(canonical, data.parts)
+        except x_api.XError as exc:
+            raise HTTPException(409, exc.code) from None
+        row.content = data.parts[0]
+        row.content_hash = hashlib.sha256(row.content.encode()).hexdigest()
+        row.evidence = {
+            **row.evidence,
+            "thread_parts": data.parts,
+            "thread_edited": True,
+            "character_count": service.weighted_length(row.content),
+        }
+        row.approved_at = row.approved_by = None
+        row.status = "DRAFT"
+        audit(db, auth, "thread_edited", row.id)
+        await db.commit()
+    return {
+        "message": "Validated line order saved. Approval has been cleared; review the complete thread again."
+    }
+
+
+@router.post("/{post_id}/thread-resume")
+async def resume_thread(post_id: str, auth=Depends(admin), db=Depends(get_session)):
+    async with service.operation_lock():
+        row = await db.get(m.XPost, post_id)
+        if (
+            not row
+            or row.status != "FAILED"
+            or not row.evidence.get("thread_parts")
+            or row.evidence.get("recovery_authorized")
+            or row.attempts > 1
+        ):
+            raise HTTPException(
+                409,
+                "Only a definitively failed thread part can be resumed once. Uncertain sends must be reconciled on X.",
+            )
+        try:
+            await service.validate_post(db, row)
+        except x_api.XError as exc:
+            raise HTTPException(409, exc.code) from None
+        row.evidence = {**row.evidence, "recovery_authorized": True}
+        row.approved_by, row.approved_at = auth[0].id, m.now()
+        row.status, row.error_code = "QUEUED", None
+        audit(db, auth, "thread_resume", row.id)
+        await db.commit()
+    return {
+        "message": "Only this failed part is queued once. Confirmed earlier posts will not be resent; spending and freshness checks still apply."
+    }
+
+
 @router.post("/{post_id}/regenerate")
 async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_session)):
     from packages.shared.market_brief import rerender
@@ -404,6 +509,8 @@ async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_se
         row = await db.get(m.XPost, post_id)
         if not row or row.kind not in ("MARKET_DAILY", "MARKET_TEST"):
             raise HTTPException(404, "Market draft not found")
+        if row.evidence.get("thread_parent"):
+            raise HTTPException(409, "Thread replies cannot be regenerated independently.")
         if row.attempts or row.status not in ("DRAFT", "BLOCKED", "APPROVED", "SKIPPED"):
             raise HTTPException(409, "Only an unattempted, unqueued draft can be regenerated.")
         if row.trading_date != m.now().astimezone(service.IST).date():
@@ -413,9 +520,16 @@ async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_se
         if row.evidence.get("formatter_version") != 2:
             raise HTTPException(409, "Generate a new structured market draft first.")
         text, evidence = rerender(row.evidence, m.now())
-        await service.assign_content(
-            db, row, text, {**evidence, "model": "deterministic regeneration"}
-        )
+        try:
+            await service.assign_content(
+                db,
+                row,
+                text,
+                {**evidence, "model": "deterministic regeneration"},
+                prepare_thread=bool(row.evidence.get("thread_parts")),
+            )
+        except x_api.XError as exc:
+            raise HTTPException(409, exc.code) from None
         row.status = "SKIPPED" if text == "SKIP_POST" else "DRAFT"
         row.trading_date = m.now().astimezone(service.IST).date()
         row.approved_at = row.approved_by = row.error_code = None

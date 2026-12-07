@@ -38,12 +38,55 @@ class Point(BaseModel):
     model_config = ConfigDict(extra="forbid")
     value: Decimal = Field(ge=-1000000, le=1000000)
     change_pct: Decimal | None = Field(ge=-100, le=100)
+    previous_value: Decimal | None = None
     as_of: datetime
     source: str = Field(max_length=1000)
     trading_date: date
     verified: bool
     context: Literal["previous_close", "live", "close", "release", "indication"]
     label: str = Field(max_length=40)
+
+
+class Observation(Point):
+    metric: Literal[
+        "dow",
+        "nasdaq",
+        "sp500",
+        "nikkei",
+        "hang_seng",
+        "brent",
+        "gold_usd",
+        "gold_inr",
+        "usd_inr",
+        "us10y",
+        "fii",
+        "dii",
+        "vix",
+        "bank_nifty",
+        "advances",
+        "declines",
+        "gift_level",
+        "gift_premium",
+    ]
+    previous_value: Decimal | None = None
+
+
+class Event(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: Literal[
+        "RBI_POLICY", "FED_POLICY", "INDIA_CPI", "US_CPI", "US_JOBS", "INDIA_GDP", "US_GDP", "OPEC"
+    ]
+    occurs_at: datetime
+    observed_at: datetime
+    source: str
+    verified: bool
+
+
+class Intelligence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observations: list[Observation] = Field(default_factory=list, max_length=24)
+    sectors: list[Point] = Field(default_factory=list, max_length=6)
+    events: list[Event] = Field(default_factory=list, max_length=6)
 
 
 class Inputs(BaseModel):
@@ -60,6 +103,7 @@ class Inputs(BaseModel):
 class Brief(BaseModel):
     model_config = ConfigDict(extra="forbid")
     data: Inputs
+    intelligence: Intelligence | None = None
     tweet: str = Field(max_length=2000)
     market_bias: Literal[
         "POSITIVE", "CAUTIOUS_POSITIVE", "NEUTRAL", "CAUTIOUS_NEGATIVE", "NEGATIVE"
@@ -183,7 +227,18 @@ def render(data, now, sources):
         if why:
             warnings.append(key + ": " + why)
         else:
-            valid[key] = point
+            if (
+                point.previous_value is not None
+                and point.change_pct is not None
+                and (
+                    point.previous_value <= 0
+                    or abs((point.value / point.previous_value - 1) * 100 - point.change_pct)
+                    > Decimal("0.05")
+                )
+            ):
+                warnings.append(key + ": inconsistent level and percentage change")
+            else:
+                valid[key] = point
     evidence = {
         **ctx,
         "formatter_version": 2,
@@ -309,3 +364,49 @@ def render(data, now, sources):
 def rerender(evidence, now):
     values = {key: evidence.get("data", {}).get(key) for key in Inputs.model_fields}
     return render(Inputs.model_validate(values), now, set(evidence.get("sources", [])))
+
+
+def render_thread(evidence, now):
+    """Three deterministic posts from the same independently validated observations."""
+    from packages.shared.x_publishing import weighted_length
+
+    _, fresh = rerender(evidence, now)
+    data = fresh.get("data", {})
+    if fresh.get("validation_status") != "VALID" or not all(
+        key in data for key in ("nifty", "global_cue", "best_sector", "worst_sector")
+    ):
+        error = XError("MARKET_THREAD_INSUFFICIENT_EVIDENCE")
+        error.review = {
+            **fresh,
+            "reason": "A three-post thread needs verified India, global and sector data.",
+        }
+        raise error
+    day = now.astimezone(IST)
+    phase = fresh["session"]
+    label = {
+        "PRE_MARKET": "Previous close",
+        "LIVE_MARKET": "Intraday",
+        "POST_MARKET": "Closing levels",
+    }.get(phase, "Market data")
+    first = [f"📊 India Market | {day.day} {day:%b %Y} · 1/3", label + ":"]
+    for key, name in (("nifty", "Nifty"), ("sensex", "Sensex")):
+        if key in data:
+            p = data[key]
+            first.append(f"{name} {Decimal(p['value']):,.0f} ({Decimal(p['change_pct']):+.2f}%)")
+    first.extend(["Global cues & sector moves below ↓", "#StockMarket"])
+    p = data["global_cue"]
+    second = [
+        f"🌍 Global markets | {day.day} {day:%b} · 2/3",
+        f"{p['label']} {Decimal(p['value']):,.0f} ({Decimal(p['change_pct']):+.2f}%)",
+        f"As of {datetime.fromisoformat(p['as_of']).astimezone(IST):%d %b, %H:%M} IST",
+        "Global moves offer context; they do not guarantee India's direction.",
+    ]
+    third = [f"🧭 Sector watch | {day.day} {day:%b} · 3/3", label + ":"]
+    for key, icon in (("best_sector", "📈"), ("worst_sector", "📉")):
+        p = data[key]
+        third.append(f"{icon} {p['label']}: {Decimal(p['change_pct']):+.2f}%")
+    third.append("Watch whether these moves continue.\nhttps://meraipo.com")
+    parts = ["\n".join(lines) for lines in (first, second, third)]
+    if any(weighted_length(part) > 280 for part in parts):
+        raise XError("MARKET_THREAD_TOO_LONG")
+    return parts

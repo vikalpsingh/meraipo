@@ -22,7 +22,7 @@ from packages.shared.market_config import load_market_settings
 IST = ZoneInfo("Asia/Kolkata")
 
 DEFAULT_SCHEDULES = {
-    "MARKET_DAILY": {"enabled": False, "time": "08:45", "auto_publish": False},
+    "MARKET_DAILY": {"enabled": False, "time": "08:30", "auto_publish": False},
     "IPO_OPENING": {"enabled": False, "time": "09:00", "auto_publish": True},
     "IPO_CLOSING": {"enabled": False, "time": "09:15", "auto_publish": True},
     "RESULTS_DAILY": {"enabled": False, "time": "18:30", "auto_publish": False},
@@ -106,6 +106,18 @@ async def validate_post(db, row):
             from packages.shared.market_brief import rerender
 
             text, fresh = rerender(row.evidence, now)
+            if row.evidence.get("thread_parts"):
+                from packages.shared.market_brief import render_thread
+
+                if row.evidence.get("morning_format"):
+                    from packages.shared.morning_brief import approved_parts
+
+                    parts, _ = approved_parts(row.evidence, now)
+                else:
+                    parts = render_thread(row.evidence, now)
+                if parts != row.evidence["thread_parts"]:
+                    raise x_api.XError("MARKET_THREAD_CHANGED")
+                text = parts[row.evidence.get("thread_index", 0)]
             if text != row.content or fresh.get("validation_status") != "VALID":
                 raise x_api.XError("MARKET_SESSION_OR_DATA_CHANGED")
     elif row.kind in ("RESULTS_POST", "RESULTS_TEST"):
@@ -178,12 +190,34 @@ async def generate_market_brief(db, now):
             if text != "SKIP_POST":
                 return text, {
                     **evidence,
+                    "morning_format": "morning-v1",
+                    "intelligence": row.evidence.get("intelligence", {}),
                     "model": "deterministic fallback",
                     "fallback_reason": failure.code,
                     "source_post_id": row.id,
                     "review_required": True,
                 }
         raise
+
+
+async def research_with_regeneration(db, row, now):
+    """One bounded regeneration for malformed output, never for HTTP errors/timeouts."""
+    diagnostic = {}
+    for attempt in (1, 2):
+        row.evidence = {**row.evidence, "research_attempts": attempt, **diagnostic}
+        await db.commit()  # Reserve each possible paid call durably before sending.
+        try:
+            text, evidence = await generate_market_brief(db, now)
+            return text, {**evidence, "research_attempts": attempt, **diagnostic}
+        except x_api.XError as exc:
+            if attempt == 1 and exc.code in ("AI_RESEARCH_INVALID", "AI_DRAFT_TOO_LONG"):
+                diagnostic = {
+                    "first_research_error": exc.code,
+                    "first_research_diagnostics": getattr(exc, "review", {}),
+                }
+                continue
+            exc.review = {**getattr(exc, "review", {}), **diagnostic, "research_attempts": attempt}
+            raise
 
 
 async def generate_scheduled(db, kind, manual=False):
@@ -194,12 +228,26 @@ async def generate_scheduled(db, kind, manual=False):
     config = schedules(a)[kind]
     if tab_paused(a, kind):
         return []
-    if not config["enabled"] or (not manual and not due(config, local)):
+    market_stage = kind == "MARKET_DAILY" and not manual
+    publish_minute = int(config["time"][:2]) * 60 + int(config["time"][3:])
+    research_minute = max(0, publish_minute - 10)
+    validation_minute = max(0, publish_minute - 5)
+    if config.get("research_time"):
+        research_minute = int(config["research_time"][:2]) * 60 + int(config["research_time"][3:])
+    if config.get("validation_time"):
+        validation_minute = int(config["validation_time"][:2]) * 60 + int(
+            config["validation_time"][3:]
+        )
+    minute = local.hour * 60 + local.minute
+    is_due = (
+        (research_minute <= minute < publish_minute + 60) if market_stage else due(config, local)
+    )
+    if not config["enabled"] or (not manual and not is_due):
         return []
     if kind == "RESULTS_DAILY":
         return await generate_results(db, manual=manual)
     is_trading = trading_day(await load_market_settings(db), local.date())
-    if local.weekday() >= 5 or (kind != "MARKET_DAILY" and not is_trading):
+    if local.weekday() >= 5 or not is_trading:
         return []
     ids = (
         [None]
@@ -227,14 +275,26 @@ async def generate_scheduled(db, kind, manual=False):
     for ipo_id in ids:
         key = f"{kind}:{local.date()}:{ipo_id or 'market'}"
         row = await db.scalar(select(m.XPost).where(m.XPost.dedupe_key == key))
+        if row and market_stage and row.status == "RESEARCHED":
+            if minute < validation_minute:
+                return []
+            try:
+                await assign_content(db, row, row.content, row.evidence)
+                row.status = "DRAFT"
+            except x_api.XError as exc:
+                row.status, row.error_code = "BLOCKED", exc.code
+                row.evidence = {**row.evidence, **getattr(exc, "review", {})}
+            await db.commit()
+            return [row]
         if (
             row
             and kind == "MARKET_DAILY"
             and not manual
             and a.auto_publish
             and config.get("auto_publish", False)
-            and row.status == "DRAFT"
+            and row.status in ("DRAFT", "READY")
             and row.attempts == 0
+            and minute >= publish_minute
         ):
             # Reuse and revalidate saved research; never make a second paid request.
             try:
@@ -292,7 +352,22 @@ async def generate_scheduled(db, kind, manual=False):
                 from packages.shared.market_config import market_settings_context
 
                 async with market_settings_context(db):
-                    text, evidence = await generate_market_brief(db, now)
+                    text, evidence = await research_with_regeneration(db, row, now)
+                if market_stage:
+                    evidence = {
+                        **evidence,
+                        "publish_not_before": local.replace(
+                            hour=publish_minute // 60,
+                            minute=publish_minute % 60,
+                            second=0,
+                            microsecond=0,
+                        ).isoformat(),
+                    }
+                if market_stage and text != "SKIP_POST" and minute < validation_minute:
+                    row.content, row.evidence = text, evidence
+                    row.status = "RESEARCHED"
+                    await db.commit()
+                    return [row]
             else:
                 text, evidence = await snapshot(
                     db, ipo_id, opening=kind == "IPO_OPENING", closing=kind == "IPO_CLOSING"
@@ -303,7 +378,12 @@ async def generate_scheduled(db, kind, manual=False):
                 if before != evidence["quote_key"]:
                     raise x_api.XError("GMP_CHANGED_REGENERATE")
             await assign_content(db, row, text, evidence)
-            can_auto = not manual and a.auto_publish and config.get("auto_publish", False)
+            can_auto = (
+                not manual
+                and a.auto_publish
+                and config.get("auto_publish", False)
+                and (not market_stage or minute >= publish_minute)
+            )
             row.status = "SKIPPED" if text == "SKIP_POST" else "QUEUED" if can_auto else "DRAFT"
         except x_api.XError as exc:
             row.status, row.error_code = "BLOCKED", exc.code
@@ -315,7 +395,33 @@ async def generate_scheduled(db, kind, manual=False):
     return result
 
 
-async def assign_content(db, row, text, evidence):
+async def assign_content(db, row, text, evidence, *, prepare_thread=True):
+    if (
+        prepare_thread
+        and row.kind in ("MARKET_DAILY", "MARKET_TEST")
+        and evidence.get("formatter_version") == 2
+        and text != "SKIP_POST"
+    ):
+        from packages.shared.market_brief import render_thread
+
+        try:
+            if evidence.get("morning_format"):
+                from packages.shared.morning_brief import build
+
+                parts, report = build(evidence, m.now())
+                evidence = {**evidence, "report": report}
+            else:
+                parts = render_thread(evidence, m.now())
+        except x_api.XError as exc:
+            exc.review = {**evidence, **getattr(exc, "review", {})}
+            raise
+        evidence = {
+            **evidence,
+            "thread_parts": parts,
+            "thread_index": 0,
+            "character_count": weighted_length(parts[0]),
+        }
+        text = parts[0]
     row.content, row.evidence = text, evidence
     if text == "SKIP_POST":
         row.content_hash = None
@@ -468,7 +574,7 @@ async def generate_test(db, kind, ipo_id=None):
     try:
         if test_kind == "MARKET_TEST":
             async with market_settings_context(db):
-                text, evidence = await generate_market_brief(db, now)
+                text, evidence = await research_with_regeneration(db, row, now)
         else:
             text, evidence = await public_ipo_snapshot(db, ipo_id, current=True)
             before = await quote_key(db, ipo_id)
@@ -737,13 +843,28 @@ async def publish(db, key):
     if row.trading_date != m.now().astimezone(IST).date():
         raise x_api.XError("DRAFT_EXPIRED")
     await validate_post(db, row)
-    if row.attempts >= c.x_daily_attempt_limit:
+    if row.evidence.get("publish_not_before"):
+        from datetime import datetime
+
+        if m.now() < datetime.fromisoformat(row.evidence["publish_not_before"]):
+            raise x_api.XError("MARKET_PUBLISH_NOT_DUE")
+    parent = None
+    if row.evidence.get("thread_parent"):
+        parent = await db.get(m.XPost, row.evidence["thread_parent"])
+        if not parent or parent.status != "PUBLISHED" or not parent.post_id:
+            raise x_api.XError("THREAD_PARENT_NOT_PUBLISHED")
+    if row.attempts >= c.x_daily_attempt_limit + (
+        1 if row.evidence.get("recovery_authorized") else 0
+    ):
         raise x_api.XError("DAILY_ATTEMPT_LIMIT")
     month = row.trading_date.replace(day=1)
     attempts = await db.scalar(
         select(func.coalesce(func.sum(m.XPost.attempts), 0)).where(m.XPost.trading_date >= month)
     )
-    if attempts >= c.x_monthly_post_limit:
+    remaining = len(row.evidence.get("thread_parts", [row.content])) - row.evidence.get(
+        "thread_index", 0
+    )
+    if attempts + remaining > c.x_monthly_post_limit:
         raise x_api.XError("MONTHLY_ATTEMPT_LIMIT")
     token = await x_api.access_token(db, a)
     user = await x_api.identity(token)
@@ -790,6 +911,7 @@ async def publish(db, key):
             headers={"Authorization": "Bearer " + token},
             json={
                 "text": row.content,
+                **({"reply": {"in_reply_to_tweet_id": parent.post_id}} if parent else {}),
                 **({"media": {"media_ids": [str(media_id)]}} if media_id else {}),
             },
         )
@@ -798,6 +920,47 @@ async def publish(db, key):
             raise x_api.XError("INVALID_RESPONSE")
         row.post_id, row.published_at, row.status = post_id, m.now(), "PUBLISHED"
         row.error_code = None
+        parts = row.evidence.get("thread_parts", [])
+        next_index = row.evidence.get("thread_index", 0) + 1
+        if parts:
+            root_record = await db.get(m.XPost, row.evidence.get("thread_root", row.id))
+            thread_status = "PUBLISHED" if next_index == len(parts) else "PARTIAL"
+            root_record.evidence = {
+                **root_record.evidence,
+                "thread_publication_status": thread_status,
+                "thread_published_at": m.now().isoformat()
+                if thread_status == "PUBLISHED"
+                else None,
+                "report": {
+                    **root_record.evidence.get("report", {}),
+                    "publication_status": thread_status,
+                },
+            }
+        if next_index < len(parts):
+            root = row.evidence.get("thread_root", row.id)
+            child_key = f"THREAD:{root}:{next_index}"
+            existing = await db.scalar(select(m.XPost.id).where(m.XPost.dedupe_key == child_key))
+            if not existing:
+                db.add(
+                    m.XPost(
+                        kind=row.kind,
+                        trading_date=row.trading_date,
+                        dedupe_key=child_key,
+                        status="QUEUED",
+                        content=parts[next_index],
+                        content_hash=hashlib.sha256(parts[next_index].encode()).hexdigest(),
+                        evidence={
+                            **row.evidence,
+                            "thread_root": root,
+                            "thread_parent": row.id,
+                            "thread_index": next_index,
+                            "recovery_authorized": False,
+                            "character_count": weighted_length(parts[next_index]),
+                        },
+                        approved_at=row.approved_at,
+                        approved_by=row.approved_by,
+                    )
+                )
     except x_api.XError as exc:
         row.status = "FAILED" if exc.status and 400 <= exc.status < 500 else "UNCERTAIN"
         row.error_code, row.api_status, row.request_id = exc.code, exc.status, exc.request_id

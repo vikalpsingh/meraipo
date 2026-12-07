@@ -3,6 +3,37 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { XControlCenter } from '../../components/x-control-center';
 
 afterEach(() => vi.unstubAllGlobals());
+it('previews every part of a market thread without publishing', async () => {
+  const fetcher = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      ...overview,
+      posts: [
+        {
+          id: 'thread-root',
+          kind: 'MARKET_DAILY',
+          status: 'DRAFT',
+          content: 'India preview',
+          evidence: {
+            thread_parts: ['India preview', 'Global preview', 'Sector preview'],
+            thread_index: 0,
+          },
+          attempts: 0,
+          created_at: '2026-12-04T03:00:00Z',
+        },
+      ],
+    }),
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<XControlCenter csrf="csrf-token" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Market updates' }));
+  expect(await screen.findByText('Global preview')).toBeInTheDocument();
+  expect(screen.getByText('Sector preview')).toBeInTheDocument();
+  expect(screen.getByText(/Approve the first post to approve this thread/)).toBeInTheDocument();
+  expect(
+    fetcher.mock.calls.every(([, options]) => !options?.method || options.method === 'GET'),
+  ).toBe(true);
+});
 const overview = {
   enabled: true,
   connected: true,
@@ -17,6 +48,52 @@ const overview = {
     IPO_OPENING: { enabled: false, time: '09:00' },
   },
 };
+it('shows four briefing cards and unavailable analytics without publishing', async () => {
+  const fetcher = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      ...overview,
+      market_analytics: {
+        completed_sessions: 12,
+        evaluation_status: 'COLLECTING',
+        follower_growth: null,
+        reports: [
+          {
+            root_id: 'root',
+            date: '2026-12-08',
+            status: 'PARTIAL',
+            parts_published: 2,
+            expected_parts: 4,
+            metrics: null,
+          },
+        ],
+      },
+      posts: [
+        {
+          id: 'root',
+          kind: 'MARKET_DAILY',
+          status: 'DRAFT',
+          content: 'India brief',
+          attempts: 0,
+          evidence: {
+            morning_format: 'morning-v1',
+            thread_parts: ['India brief', 'Global brief', 'Sector brief', 'Outlook brief'],
+          },
+        },
+      ],
+    }),
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<XControlCenter csrf="token" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Market updates' }));
+  expect(await screen.findByRole('region', { name: 'Market Outlook' })).toBeInTheDocument();
+  expect(screen.getByText('Outlook brief')).toBeInTheDocument();
+  expect(screen.getByText(/12\/30 completed trading sessions/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Edit verified line order' })).toBeInTheDocument();
+  expect(
+    fetcher.mock.calls.every(([, options]) => !options?.method || options.method === 'GET'),
+  ).toBe(true);
+});
 it('saves only the selected schedule in IST with CSRF', async () => {
   const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
     ok: true,
@@ -282,12 +359,10 @@ it('shows market validation, copies the tweet and regenerates without publishing
 });
 
 it('pauses the selected tab without changing other schedules', async () => {
-  const fetcher = vi
-    .fn()
-    .mockImplementation(async (_url, options) => ({
-      ok: true,
-      json: async () => (options?.method === 'POST' ? { message: 'Tab paused' } : overview),
-    }));
+  const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
+    ok: true,
+    json: async () => (options?.method === 'POST' ? { message: 'Tab paused' } : overview),
+  }));
   vi.stubGlobal('fetch', fetcher);
   render(<XControlCenter csrf="csrf-token" />);
   fireEvent.click(await screen.findByRole('button', { name: 'Market updates' }));

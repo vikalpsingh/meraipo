@@ -770,6 +770,15 @@ class XAccount(Base):
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     schedules: Mapped[dict] = mapped_column(JSON, default=dict)
 
+
+class XMetricSnapshot(Entity, Base):
+    __tablename__ = "x_metric_snapshots"
+    __table_args__ = (UniqueConstraint("root_id", "observed_date", name="uq_x_metrics_root_day"),)
+    root_id: Mapped[str] = mapped_column(ForeignKey("x_posts.id"), index=True)
+    observed_date: Mapped[date] = mapped_column(Date)
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 class XPost(Entity, Base):
     __tablename__ = "x_posts"
     trading_date: Mapped[date] = mapped_column(Date)

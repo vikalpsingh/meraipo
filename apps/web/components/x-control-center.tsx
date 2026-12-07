@@ -19,10 +19,37 @@ type Post = {
   api_status: number | null;
   request_id: string | null;
 };
-type Schedule = { enabled: boolean; time: string; auto_publish?: boolean; paused?: boolean };
+type Schedule = {
+  enabled: boolean;
+  time: string;
+  auto_publish?: boolean;
+  paused?: boolean;
+  research_time?: string;
+  validation_time?: string;
+};
 type Kind = 'MARKET_DAILY' | 'IPO_OPENING' | 'IPO_CLOSING' | 'RESULTS_DAILY';
 type PublishingTab = 'ipo' | 'market' | 'results';
 type Overview = {
+  market_analytics?: {
+    completed_sessions: number;
+    evaluation_status: string;
+    follower_growth: number | null;
+    evaluation?: {
+      reports_with_metrics: number;
+      root_impressions: number | null;
+      bookmarks: number | null;
+      weighted_engagement_rate: number | null;
+    } | null;
+    reports: {
+      root_id: string;
+      date: string;
+      status: string;
+      post_id: string | null;
+      parts_published: number;
+      expected_parts: number;
+      metrics: Record<string, number | string | null> | null;
+    }[];
+  };
   test_ipos?: { id: string; name: string }[];
   schedules: Record<Kind, Schedule>;
   openai_configured: boolean;
@@ -321,7 +348,7 @@ export function XControlCenter({ csrf }: { csrf: string }) {
             <div className="admin-table-scroll">
               <table>
                 <caption>
-                  Schedules · IST · one-hour catch-up window. Results: daily; market: weekdays;
+                  Schedules · IST · one-hour catch-up window. Results: daily; market: trading days;
                   IPOs: trading days.
                 </caption>
                 <thead>
@@ -417,6 +444,12 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 ))}
             {publishingTab === 'market' && (
               <section className="panel" aria-label="OpenAI connection test">
+                <h3>MeraIPO Morning Market Brief</h3>
+                <p>
+                  Research starts 10 minutes before the scheduled publishing time; validation starts
+                  5 minutes before. Default: 08:20 → 08:25 → 08:30 IST. Trading days only. Replies
+                  follow sequentially.
+                </p>
                 <h3>Test OpenAI connection and GPT response</h3>
                 <p>
                   Generate a short integration-test message using the server API. This is a small
@@ -447,8 +480,9 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                   View saved market response and diagnostics
                 </button>
                 <p>
-                  One paid market-research test per day, separate from scheduled research. Inspect
-                  the saved response below before approving a first market post.
+                  One market-research test run per day, separate from scheduled research. A
+                  malformed output may use one additional paid regeneration request. Inspect the
+                  saved response below before approving a first market post.
                 </p>
                 {openaiDiagnostics && (
                   <div role="status">
@@ -552,7 +586,8 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 <p>
                   Pull reads saved application data without publishing or making a paid research
                   request. ChatGPT chat content is not imported. Generate creates a draft for
-                  approval; market research remains limited to one request per day.
+                  approval; each daily research run permits at most one regeneration for malformed
+                  output. HTTP failures and uncertain requests are not retried.
                 </p>
                 {!review.items.length && (
                   <p>
@@ -607,6 +642,76 @@ export function XControlCenter({ csrf }: { csrf: string }) {
               />{' '}
               Global automatic publishing — applies to all enabled tabs
             </label>
+            {publishingTab === 'market' && data.market_analytics && (
+              <section className="panel" aria-label="Morning brief performance">
+                <h3>30-session format evaluation</h3>
+                {data.market_analytics.evaluation && (
+                  <p>
+                    Evaluation: {data.market_analytics.evaluation.reports_with_metrics} reports with
+                    snapshots · Root impressions:{' '}
+                    {data.market_analytics.evaluation.root_impressions ?? 'Unavailable'} ·
+                    Bookmarks: {data.market_analytics.evaluation.bookmarks ?? 'Unavailable'} ·
+                    Weighted engagement rate:{' '}
+                    {data.market_analytics.evaluation.weighted_engagement_rate != null
+                      ? `${data.market_analytics.evaluation.weighted_engagement_rate}%`
+                      : 'Unavailable'}
+                    . Review coverage and snapshot ages before changing format.
+                  </p>
+                )}
+                <p>
+                  {data.market_analytics.completed_sessions}/30 completed trading sessions ·{' '}
+                  {data.market_analytics.evaluation_status}. Keep this format unchanged until
+                  review.
+                </p>
+                <p>
+                  Account follower growth: {data.market_analytics.follower_growth ?? 'Unavailable'}.
+                  Profile clicks below are clicks from the root post, not total account profile
+                  visits. Missing values are unavailable.
+                </p>
+                <div className="admin-table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Report</th>
+                        <th>Thread</th>
+                        <th>Root impressions</th>
+                        <th>Engagement rate</th>
+                        <th>Bookmarks</th>
+                        <th>Profile clicks</th>
+                        <th>Metrics status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.market_analytics.reports.map((report) => (
+                        <tr key={report.root_id}>
+                          <td>{report.date}</td>
+                          <td>
+                            {report.status} · {report.parts_published}/{report.expected_parts}
+                          </td>
+                          <td>{report.metrics?.impressions ?? 'Unavailable'}</td>
+                          <td>
+                            {report.metrics?.engagement_rate != null
+                              ? `${report.metrics.engagement_rate}%`
+                              : 'Unavailable'}
+                          </td>
+                          <td>{report.metrics?.bookmarks ?? 'Unavailable'}</td>
+                          <td>{report.metrics?.profile_clicks ?? 'Unavailable'}</td>
+                          <td>
+                            {report.metrics?.error ??
+                              (report.metrics ? 'Collected' : 'Awaiting snapshot')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p>
+                  Engagement rate = X-reported engagements ÷ root impressions × 100. Daily snapshots
+                  are collected at 18:00 IST; follower change is not attributable to a single
+                  thread.
+                </p>
+              </section>
+            )}
             <p>
               Sources and dates are checked, but model-extracted figures can still be wrong. Review
               the first live draft and monitor sources before opting into automation.
@@ -668,6 +773,30 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                                 ? 'Research report only — review the company rows and evidence.'
                                 : 'No qualifying publishable content')}
                           </p>
+                          {Array.isArray(p.evidence.thread_parts) && !p.evidence.thread_parent && (
+                            <details open={p.status === 'DRAFT'}>
+                              <summary>
+                                {p.evidence.thread_parts.length}-post thread · preview before
+                                publishing
+                              </summary>
+                              <p>
+                                Approve the first post to approve this thread. Each reply queues
+                                only after the previous post succeeds. Each post uses one publishing
+                                attempt.
+                              </p>
+                              <ThreadCards
+                                post={p}
+                                posts={data.posts}
+                                busy={busy}
+                                action={action}
+                              />
+                              <p>
+                                Current record: post {Number(p.evidence.thread_index || 0) + 1} of{' '}
+                                {p.evidence.thread_parts.length}. Status and X link below apply to
+                                this post.
+                              </p>
+                            </details>
+                          )}
                           {p.kind.startsWith('MARKET_') && (
                             <div aria-label="Market tweet validation">
                               <p>
@@ -828,6 +957,147 @@ export function XControlCenter({ csrf }: { csrf: string }) {
   );
 }
 
+function ThreadCards({
+  post,
+  posts,
+  busy,
+  action,
+}: {
+  post: Post;
+  posts: Post[];
+  busy: boolean;
+  action: (path: string, body?: object) => Promise<unknown>;
+}) {
+  const parts = (post.evidence.thread_parts as unknown[]).map(String);
+  const [editing, setEditing] = useState<string[] | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const titles = [
+    'India Market Update',
+    'Global Market Pulse',
+    'India Sector Watch',
+    'Market Outlook',
+  ];
+  const root = String(post.evidence.thread_root || post.id);
+  const records = posts.filter((p) => p.id === root || p.evidence.thread_root === root);
+  const count = (text: string) =>
+    text
+      .split(/(https:\/\/[^\s]+)/)
+      .reduce(
+        (sum, part) =>
+          sum +
+          (part.startsWith('https://')
+            ? 23
+            : Array.from(part).reduce((n, c) => n + (c.codePointAt(0)! < 128 ? 1 : 2), 0)),
+        0,
+      );
+  return (
+    <>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))',
+          gap: 16,
+        }}
+      >
+        {titles.map((title, index) => {
+          const record = records.find((p) => Number(p.evidence.thread_index || 0) === index);
+          const text = parts[index];
+          return (
+            <section className="panel" key={title} aria-label={title}>
+              <h4>{title}</h4>
+              {text ? (
+                <>
+                  <p>
+                    {index + 1}/{parts.length} · {count(text)}/280 · Source checks passed at
+                    generation
+                  </p>
+                  {editing ? (
+                    <textarea
+                      aria-label={`Edit ${title}`}
+                      value={editing[index]}
+                      rows={8}
+                      style={{ width: '100%' }}
+                      onChange={(e) =>
+                        setEditing(
+                          editing.map((value, i) => (i === index ? e.target.value : value)),
+                        )
+                      }
+                    />
+                  ) : (
+                    <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</p>
+                  )}
+                  <p>Status: {record?.status || 'Waiting for previous post'}</p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        setFeedback(`${title} copied.`);
+                      } catch {
+                        setFeedback('Copy failed. Select the preview text.');
+                      }
+                    }}
+                  >
+                    Copy {index + 1}/{parts.length}
+                  </button>
+                  {record?.post_id && (
+                    <a
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={`https://x.com/MeraIPO/status/${record.post_id}`}
+                    >
+                      View post ↗
+                    </a>
+                  )}
+                  {record?.status === 'FAILED' && (
+                    <button
+                      disabled={busy}
+                      onClick={() => void action(record.id + '/thread-resume')}
+                    >
+                      Resume failed part once
+                    </button>
+                  )}
+                </>
+              ) : (
+                <p>
+                  No additional verified outlook data. This report contains three connected posts.
+                </p>
+              )}
+            </section>
+          );
+        })}
+      </div>
+      {!post.evidence.thread_parent &&
+        post.evidence.morning_format &&
+        post.attempts === 0 &&
+        ['DRAFT', 'APPROVED'].includes(post.status) && (
+          <>
+            <p>
+              Edit line order only. Numbers, claims, branding and the final website link must remain
+              unchanged; new facts require fresh verified research. Saving clears approval.
+            </p>
+            {editing ? (
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  await action(post.id + '/thread-edit', { parts: editing });
+                  setEditing(null);
+                }}
+              >
+                Validate and save line order
+              </button>
+            ) : (
+              <button disabled={busy} onClick={() => setEditing(parts)}>
+                Edit verified line order
+              </button>
+            )}
+          </>
+        )}
+      <p role="status">{feedback}</p>
+    </>
+  );
+}
+
 function ScheduleRow({
   kind,
   value,
@@ -846,6 +1116,8 @@ function ScheduleRow({
   const [testIpo, setTestIpo] = useState('');
   const [enabled, setEnabled] = useState(value.enabled);
   const [time, setTime] = useState(value.time);
+  const [researchTime, setResearchTime] = useState(value.research_time || '');
+  const [validationTime, setValidationTime] = useState(value.validation_time || '');
   const label =
     kind === 'RESULTS_DAILY'
       ? 'Today’s quarterly results · OpenAI'
@@ -875,6 +1147,35 @@ function ScheduleRow({
           disabled={busy}
           onChange={(e) => setTime(e.target.value)}
         />
+        {kind === 'MARKET_DAILY' && (
+          <details>
+            <summary>Research and validation times</summary>
+            <label>
+              Research (IST)
+              <input
+                type="time"
+                aria-label="Market research time in IST"
+                value={researchTime}
+                disabled={busy}
+                onChange={(e) => setResearchTime(e.target.value)}
+              />
+            </label>
+            <label>
+              Validation (IST)
+              <input
+                type="time"
+                aria-label="Market validation time in IST"
+                value={validationTime}
+                disabled={busy}
+                onChange={(e) => setValidationTime(e.target.value)}
+              />
+            </label>
+            <p>
+              Leave blank for 10 and 5 minutes before publishing. All stages must finish before
+              09:15 IST.
+            </p>
+          </details>
+        )}
       </td>
       <td>
         {kind === 'MARKET_DAILY' && (
@@ -929,7 +1230,22 @@ function ScheduleRow({
         >
           Pull content for review
         </button>{' '}
-        <button disabled={busy || !time} onClick={() => save('schedule', { kind, enabled, time })}>
+        <button
+          disabled={busy || !time}
+          onClick={() =>
+            save('schedule', {
+              kind,
+              enabled,
+              time,
+              ...(kind === 'MARKET_DAILY' && (researchTime || value.research_time)
+                ? { research_time: researchTime || null }
+                : {}),
+              ...(kind === 'MARKET_DAILY' && (validationTime || value.validation_time)
+                ? { validation_time: validationTime || null }
+                : {}),
+            })
+          }
+        >
           Save schedule
         </button>{' '}
         <button
