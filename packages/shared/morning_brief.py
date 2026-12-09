@@ -1,6 +1,6 @@
 """Versioned morning briefing: structured observations, deterministic public copy."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -186,7 +186,8 @@ def build(evidence, now):
         if k in points
     ]
     count = 4 if events or extras else 3
-    v2 = evidence.get("morning_format") == "morning-v2"
+    single = evidence.get("morning_format") == "morning-single-v1"
+    v2 = single or evidence.get("morning_format") == "morning-v2"
     if v2 and count != 4:
         failure = XError("MORNING_OUTLOOK_INSUFFICIENT_DATA")
         failure.review = {
@@ -264,12 +265,14 @@ def build(evidence, now):
         if text == heading(i, name) + suffix:
             raise XError("MORNING_EMPTY_CARD")
         parts.append(text)
+    if single:
+        parts = [single_post(core, globals_, sectors, events, extras, day)]
     return parts, {
         "report_date": str(day.date()),
         "generated_at_ist": day.isoformat(),
         "market_status": "TRADING_DAY",
         "publication_status": "READY",
-        "format_version": "morning-v2" if v2 else VERSION,
+        "format_version": "morning-single-v1" if single else "morning-v2" if v2 else VERSION,
         "market_sentiment": bias,
         "data_quality": {
             "core_data_verified": True,
@@ -288,10 +291,41 @@ def build(evidence, now):
         "tweets": [
             {
                 "sequence": i + 1,
-                "category": sections[i][0],
+                "category": "MARKET_BRIEF" if single else sections[i][0],
                 "text": text,
                 "character_count": weighted_length(text),
             }
             for i, text in enumerate(parts)
         ],
     }
+
+
+def single_post(core, globals_, sectors, events, extras, day):
+    """Compose four sourced sections within one standard-post budget, never split."""
+    from packages.shared.x_publishing import weighted_length
+
+    n, s = core["data"]["nifty"], core["data"]["sensex"]
+    p = globals_[0]
+    name = LABELS[p.metric] if isinstance(p, Observation) else p.label
+    global_value = f"{p.change_pct:+.2f}%" if p.change_pct is not None else f"{p.value:,.0f}"
+    global_line = f"Global: {name} {global_value} ({p.as_of:%d %b})"
+    outlook = (
+        f"{EVENTS[events[0].code]} {events[0].occurs_at.astimezone(IST):%H:%M} IST"
+        if events
+        else f"{LABELS[extras[0].metric]} {extras[0].value:,.2f} ({extras[0].as_of:%d %b})"
+    )
+    sector_options = [
+        f"{sectors[0].label} {sectors[0].change_pct:+.2f}%; {sectors[-1].label} {sectors[-1].change_pct:+.2f}%",
+        f"{sectors[0].label} {sectors[0].change_pct:+.2f}% (leader)",
+    ]
+    previous = date.fromisoformat(core["previous_session"]).strftime("%d %b")
+    india_options = [
+        f"India: Nifty {Decimal(n['value']):,.0f} {Decimal(n['change_pct']):+.2f}%; Sensex {Decimal(s['value']):,.0f} {Decimal(s['change_pct']):+.2f}% (prev {previous})",
+        f"India: Nifty {Decimal(n['change_pct']):+.2f}%; Sensex {Decimal(s['change_pct']):+.2f}% (prev {previous})",
+    ]
+    for india in india_options:
+        for sectors_text in sector_options:
+            text = f"MeraIPO | {day.day} {day:%b %Y}\n{india}\n{global_line}\nSectors: {sectors_text}\nOutlook: {outlook}\n#Nifty #StockMarket"
+            if weighted_length(text) <= 280:
+                return text
+    raise XError("MARKET_SINGLE_POST_TOO_LONG")

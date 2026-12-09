@@ -104,7 +104,9 @@ class Inputs(BaseModel):
 class DraftTweet(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sequence: int = Field(ge=1, le=4)
-    category: Literal["INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK"]
+    category: Literal[
+        "INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK", "MARKET_BRIEF"
+    ]
     text: str = Field(max_length=2000)
 
 

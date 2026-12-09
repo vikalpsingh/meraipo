@@ -1,3 +1,22 @@
+# Single-post market publication — December 8, 2026
+
+New market research uses `morning_market_single.txt` and format `morning-single-v1`.
+One root X post contains India, Global, Sectors and Outlook subheadings, report date,
+and #Nifty #StockMarket. The server enforces a conservative 280-character budget
+and verified observations for every section. Lower-priority levels/sector detail
+may be omitted to fit; unsupported content is blocked. No replies are generated.
+Hashtags identify the topic; reach is not guaranteed.
+
+API and worker must deploy together, with the updated web preview. No database
+migration is required. Generate a fresh draft, or regenerate an unattempted draft
+from retained evidence, then review before publication. Existing approved/queued
+threads are not silently rewritten; cancel those before switching. Published or
+partially published threads retain their original recovery behavior. Analytics
+keep the new format separate from old threads. IPO and company-results publishing
+are unchanged. Roll back API/worker/web together if necessary.
+
+## Previous format documentation
+
 # MeraIPO Morning Market Brief — morning-v2
 
 ## December 7 prompt revision

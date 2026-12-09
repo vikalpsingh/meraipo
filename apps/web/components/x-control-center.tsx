@@ -776,13 +776,15 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                           {Array.isArray(p.evidence.thread_parts) && !p.evidence.thread_parent && (
                             <details open={p.status === 'DRAFT'}>
                               <summary>
-                                {p.evidence.thread_parts.length}-post thread · preview before
-                                publishing
+                                {p.evidence.thread_parts.length === 1
+                                  ? 'Single market post'
+                                  : `${p.evidence.thread_parts.length}-post thread`}{' '}
+                                · preview before publishing
                               </summary>
                               <p>
-                                Approve the first post to approve this thread. Each reply queues
-                                only after the previous post succeeds. Each post uses one publishing
-                                attempt.
+                                {p.evidence.thread_parts.length === 1
+                                  ? 'Approve and publish this single market update. No replies will be created.'
+                                  : 'Approve the first post to approve this thread. Each reply queues only after the previous post succeeds. Each post uses one publishing attempt.'}
                               </p>
                               <ThreadCards
                                 post={p}
@@ -971,12 +973,10 @@ function ThreadCards({
   const parts = (post.evidence.thread_parts as unknown[]).map(String);
   const [editing, setEditing] = useState<string[] | null>(null);
   const [feedback, setFeedback] = useState('');
-  const titles = [
-    'India Market Update',
-    'Global Market Pulse',
-    'India Sector Watch',
-    'Market Outlook',
-  ];
+  const titles =
+    parts.length === 1
+      ? ['Daily market update · four sections']
+      : ['India Market Update', 'Global Market Pulse', 'India Sector Watch', 'Market Outlook'];
   const root = String(post.evidence.thread_root || post.id);
   const records = posts.filter((p) => p.id === root || p.evidence.thread_root === root);
   const count = (text: string) =>

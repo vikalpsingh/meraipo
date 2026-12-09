@@ -190,7 +190,7 @@ async def generate_market_brief(db, now):
             if text != "SKIP_POST":
                 return text, {
                     **evidence,
-                    "morning_format": "morning-v2",
+                    "morning_format": "morning-single-v1",
                     "intelligence": row.evidence.get("intelligence", {}),
                     "model": "deterministic fallback",
                     "fallback_reason": failure.code,
@@ -414,7 +414,7 @@ async def assign_content(db, row, text, evidence, *, prepare_thread=True):
                 parts = render_thread(evidence, m.now())
         except x_api.XError as exc:
             exc.review = {**evidence, **getattr(exc, "review", {})}
-            if evidence.get("morning_format") == "morning-v2":
+            if evidence.get("morning_format") in {"morning-v2", "morning-single-v1"}:
                 exc.review.update(publication_status="INSUFFICIENT_DATA", tweets=[])
             raise
         evidence = {

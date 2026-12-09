@@ -383,13 +383,11 @@ it('shows both closing IPO previews beside the schedule controls', async () => {
     checks: {},
     evidence: {},
   }));
-  const fetcher = vi
-    .fn()
-    .mockImplementation(async (_url, options) => ({
-      ok: true,
-      json: async () =>
-        options?.method === 'POST' ? { review: { kind: 'IPO_CLOSING', items } } : overview,
-    }));
+  const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
+    ok: true,
+    json: async () =>
+      options?.method === 'POST' ? { review: { kind: 'IPO_CLOSING', items } } : overview,
+  }));
   vi.stubGlobal('fetch', fetcher);
   render(<XControlCenter csrf="token" />);
   const row = (await screen.findByText('IPO closing day · image included')).closest('tr')!;
@@ -403,4 +401,41 @@ it('shows both closing IPO previews beside the schedule controls', async () => {
   expect(preview).toHaveTextContent('IPO closes today: Vishwas Refoils & Consumer Limited');
   expect(row.closest('table')!.parentElement!.nextElementSibling).toBe(preview);
   expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+});
+
+it('previews a single four-section post without empty thread cards', async () => {
+  const text =
+    'India: verified close\nGlobal: verified cue\nSectors: verified returns\nOutlook: RBI policy\n#Nifty #StockMarket';
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ...overview,
+        posts: [
+          {
+            id: 'single',
+            kind: 'MARKET_DAILY',
+            status: 'DRAFT',
+            content: text,
+            attempts: 0,
+            evidence: {
+              morning_format: 'morning-single-v1',
+              thread_parts: [text],
+              thread_index: 0,
+            },
+          },
+        ],
+      }),
+    }),
+  );
+  render(<XControlCenter csrf="token" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Market updates' }));
+  expect(
+    await screen.findByRole('region', { name: 'Daily market update · four sections' }),
+  ).toHaveTextContent('Outlook: RBI policy');
+  expect(
+    screen.getByText('Approve and publish this single market update. No replies will be created.'),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Market Outlook' })).not.toBeInTheDocument();
 });

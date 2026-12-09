@@ -67,11 +67,11 @@ DOMAINS = [
     "sebi.gov.in",
 ]
 
-PROMPT_VERSION = "morning-v2"
+PROMPT_VERSION = "morning-single-v1"
 MARKET_PROMPT = (
     Path(__file__)
     .with_name("prompts")
-    .joinpath("morning_market_v2.txt")
+    .joinpath("morning_market_single.txt")
     .read_text(encoding="utf-8")
 )
 
@@ -170,6 +170,8 @@ def research_schema():
     from packages.shared.market_brief import Brief
 
     schema = Brief.model_json_schema()
+    schema["properties"]["tweets"]["maxItems"] = 1
+    schema["$defs"]["DraftTweet"]["properties"]["category"]["enum"] = ["MARKET_BRIEF"]
     fields = schema["$defs"]["Point"]["properties"]
     # Decimal's generated number|string union includes a negative-lookahead regex.
     # Ask for JSON numbers instead; Pydantic still validates ranges and finiteness.
@@ -256,10 +258,15 @@ def validate_result(payload, now):
                         else {},
                         "sources": sorted(sources),
                     }
-                expected = ["INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK"]
+                single = len(brief.tweets) == 1 and brief.tweets[0].category == "MARKET_BRIEF"
+                expected = (
+                    ["MARKET_BRIEF"]
+                    if single
+                    else ["INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK"]
+                )
                 if (
-                    len(brief.tweets) != 4
-                    or [t.sequence for t in brief.tweets] != [1, 2, 3, 4]
+                    len(brief.tweets) != len(expected)
+                    or [t.sequence for t in brief.tweets] != list(range(1, len(expected) + 1))
                     or [t.category for t in brief.tweets] != expected
                     or any(
                         not t.text.strip()
@@ -267,7 +274,7 @@ def validate_result(payload, now):
                         or re.search(r"https?://|www\.", t.text, re.I)
                         for t in brief.tweets
                     )
-                    or "meraipo" in brief.tweets[3].text.casefold()
+                    or (not single and "meraipo" in brief.tweets[3].text.casefold())
                 ):
                     raise XError("AI_RESEARCH_INVALID")
             text, evidence = render(brief.data, now, sources)
@@ -276,7 +283,9 @@ def validate_result(payload, now):
                 "intelligence": brief.intelligence.model_dump(mode="json")
                 if brief.intelligence
                 else {},
-                "morning_format": PROMPT_VERSION if brief.publication_status else "morning-v1",
+                "morning_format": (PROMPT_VERSION if single else "morning-v2")
+                if brief.publication_status
+                else "morning-v1",
                 "prompt_version": PROMPT_VERSION,
                 "proposed_tweets": [t.model_dump() for t in brief.tweets],
                 "response_id": payload.get("id"),
@@ -393,6 +402,8 @@ async def generate(now):
                 c.openai_market_model,
             )
             raise
+        if evidence.get("formatter_version") == 2:
+            evidence = {**evidence, "morning_format": PROMPT_VERSION}
         return text, {**evidence, "openai_response": diagnostics}
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
         raise XError("OPENAI_REQUEST_UNCERTAIN_NO_AUTO_RETRY") from exc

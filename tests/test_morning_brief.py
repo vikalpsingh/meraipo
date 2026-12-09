@@ -426,3 +426,48 @@ def test_v2_ready_response_contract(evidence, bad):
         _, review = validate_result(payload, NOW)
         assert review["morning_format"] == "morning-v2"
         assert len(review["proposed_tweets"]) == 4
+
+
+def test_single_post_four_sections_and_budget(evidence):
+    evidence["morning_format"] = "morning-single-v1"
+    parts, report = build(evidence, NOW)
+    assert len(parts) == 1 and service.weighted_length(parts[0]) <= 280
+    assert all(label in parts[0] for label in ["India:", "Global:", "Sectors:", "Outlook:"])
+    assert parts[0].endswith("#Nifty #StockMarket")
+    assert "1/4" not in parts[0] and "https://" not in parts[0]
+    assert report["format_version"] == "morning-single-v1"
+    assert len(report["tweets"]) == 1
+    evidence["intelligence"] = {}
+    with pytest.raises(x_api.XError, match="INSUFFICIENT_DATA"):
+        build(evidence, NOW)
+
+
+async def test_single_market_publication_never_creates_reply(db, evidence, monkeypatch):
+    monkeypatch.setattr(settings(), "x_enabled", True)
+    monkeypatch.setattr(settings(), "x_monthly_post_limit", 20)
+    monkeypatch.setattr(settings(), "x_daily_attempt_limit", 1)
+    account = await service.account(db)
+    account.tokens, account.user_id = "test", "123"
+    account.schedules = {"MARKET_DAILY": {"enabled": True, "time": "08:30"}}
+    root = m.XPost(
+        kind="MARKET_DAILY",
+        trading_date=NOW.date(),
+        status="APPROVED",
+        content="",
+        evidence={},
+        approved_at=NOW,
+    )
+    db.add(root)
+    evidence["morning_format"] = "morning-single-v1"
+    await service.assign_content(db, root, "initial", evidence)
+    await db.commit()
+    monkeypatch.setattr(x_api, "access_token", AsyncMock(return_value="mock"))
+    monkeypatch.setattr(x_api, "identity", AsyncMock(return_value={"id": "123"}))
+    send = AsyncMock(return_value={"data": {"id": "101"}})
+    monkeypatch.setattr(x_api, "request", send)
+    await service.publish(db, root.id)
+    assert root.status == "PUBLISHED"
+    assert send.await_count == 1
+    assert "reply" not in send.await_args.kwargs["json"]
+    assert not await db.scalar(select(m.XPost.id).where(m.XPost.status == "QUEUED"))
+    assert (await summary(db))["format_version"] == "morning-single-v1"

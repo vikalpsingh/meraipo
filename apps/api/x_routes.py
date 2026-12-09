@@ -525,8 +525,14 @@ async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_se
                 db,
                 row,
                 text,
-                {**row.evidence, **evidence, "model": "deterministic regeneration"},
-                prepare_thread=bool(row.evidence.get("thread_parts")),
+                {
+                    **row.evidence,
+                    **evidence,
+                    "morning_format": "morning-single-v1",
+                    "thread_edited": False,
+                    "model": "deterministic regeneration",
+                },
+                prepare_thread=True,
             )
         except x_api.XError as exc:
             raise HTTPException(409, exc.code) from None
