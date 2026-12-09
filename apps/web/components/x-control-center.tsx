@@ -928,6 +928,12 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                           )}
                         </td>
                         <td>
+                          {['IPO_OPENING', 'IPO_CLOSING'].includes(p.kind) &&
+                            p.status === 'BLOCKED' &&
+                            p.error_code === 'IPO_PUBLIC_SOURCE_NOT_READY' &&
+                            p.attempts === 0 && (
+                              <IPOManualVerification id={p.id} busy={busy} action={action} />
+                            )}
                           <button
                             disabled={busy || !['DRAFT', 'FAILED'].includes(p.status)}
                             onClick={() => action(p.id + '/approve')}
@@ -1261,5 +1267,50 @@ function ScheduleRow({
         </button>
       </td>
     </tr>
+  );
+}
+
+function IPOManualVerification({
+  id,
+  busy,
+  action,
+}: {
+  id: string;
+  busy: boolean;
+  action: (path: string, body?: object) => Promise<unknown>;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [note, setNote] = useState('');
+  return (
+    <fieldset disabled={busy}>
+      <legend>Manually verify stale IPO data</legend>
+      <p>
+        Verify today's opening/closing date and current IPO status against a reliable source. This
+        overrides feed freshness only, for today. Other checks remain mandatory.
+      </p>
+      <label>
+        Verification source and notes
+        <textarea value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(e) => setConfirmed(e.target.checked)}
+        />
+        I independently verified these IPO dates and status today.
+      </label>
+      <button
+        type="button"
+        disabled={!confirmed || note.trim().length < 10}
+        onClick={() => void action(id + '/verify-ipo', { confirmed, note })}
+      >
+        Save verification and prepare draft
+      </button>
+      <p>
+        Text-only draft. Review it, then Approve and Publish now. This does not publish
+        automatically.
+      </p>
+    </fieldset>
   );
 }

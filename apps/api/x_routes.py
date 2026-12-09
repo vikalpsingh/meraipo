@@ -626,6 +626,9 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
     day = now.astimezone(service.IST).date()
     items = []
     if data.kind in ("IPO_OPENING", "IPO_CLOSING"):
+        account = await service.account(db)
+        schedule = service.schedules(account)[data.kind]
+        local = now.astimezone(service.IST)
         rows = (
             await db.execute(
                 select(m.IPO, m.IPODate, m.ApplicantGuide, m.Company)
@@ -654,6 +657,24 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
                 failed = ", ".join(name for name, passed in checks.items() if not passed)
                 content = f"Preview blocked: {exc.code}." + (f" Check: {failed}." if failed else "")
                 preview_status = exc.code
+            saved = await db.scalar(
+                select(m.XPost).where(m.XPost.dedupe_key == f"{data.kind}:{day}:{ipo.id}")
+            )
+            dispatch = {
+                "server_enabled": settings().x_enabled,
+                "account_connected": bool(account.tokens),
+                "tab_paused": service.tab_paused(account, data.kind),
+                "schedule_enabled": schedule["enabled"],
+                "scheduled_time_ist": schedule["time"],
+                "within_generation_window": bool(service.due(schedule, local)),
+                "global_auto_publish": account.auto_publish,
+                "type_auto_publish": schedule.get("auto_publish", False),
+                "draft_status": saved.status if saved else "NOT_CREATED",
+                "draft_id": saved.id if saved else None,
+                "draft_error": saved.error_code if saved else None,
+                "freshness_limit_hours": 24,
+                "note": "Pull only previews. Automatic generation runs for one hour after the scheduled time. Outside that window, Generate next eligible draft creates a draft for manual approval; it does not auto-publish.",
+            }
             items.append(
                 {
                     "title": company.name,
@@ -661,6 +682,7 @@ async def review_sources(data: GenerateInput, auth=Depends(admin), db=Depends(ge
                     "checks": checks,
                     "evidence": {
                         "preview_status": preview_status,
+                        "publishing_status": dispatch,
                         "opening_date": str(dates.open_date),
                         "closing_date": str(dates.close_date),
                         "source": source,
@@ -747,6 +769,69 @@ async def draft(auth=Depends(admin), db=Depends(get_session)):
         audit(db, auth, "draft", row.id)
         await db.commit()
     return {"message": row.error_code or "Draft ready for approval."}
+
+
+class IPOManualVerificationInput(BaseModel):
+    confirmed: StrictBool
+    note: str = Field(min_length=10, max_length=1000)
+
+
+@router.post("/{key}/verify-ipo")
+async def verify_ipo(
+    key: str, data: IPOManualVerificationInput, auth=Depends(admin), db=Depends(get_session)
+):
+    if not data.confirmed or len(data.note.strip()) < 10:
+        raise HTTPException(422, "Confirm verification and record the source you checked.")
+    async with service.operation_lock():
+        row = await db.get(m.XPost, key, with_for_update=True)
+        today = m.now().astimezone(service.IST).date()
+        if (
+            not row
+            or row.kind not in ("IPO_OPENING", "IPO_CLOSING")
+            or row.attempts
+            or row.status not in ("BLOCKED", "DRAFT")
+            or row.trading_date != today
+        ):
+            raise HTTPException(409, "Only today's unattempted IPO draft can be manually verified.")
+        prefix = f"{row.kind}:{today}:"
+        if not row.dedupe_key or not row.dedupe_key.startswith(prefix):
+            raise HTTPException(409, "IPO draft identity unavailable; generate today's draft.")
+        ipo_id = row.dedupe_key[len(prefix) :]
+        ipo = await db.get(m.IPO, ipo_id)
+        dates = await db.scalar(select(m.IPODate).where(m.IPODate.ipo_id == ipo_id))
+        if not ipo or not dates:
+            raise HTTPException(409, "IPO source unavailable.")
+        _, source = await service.public_ipo_review(
+            db, ipo, dates, closing=row.kind == "IPO_CLOSING"
+        )
+        verification = dict(
+            admin_id=auth[0].id,
+            verified_at=m.now().isoformat(),
+            note=data.note.strip(),
+            ipo_id=ipo_id,
+            source_timestamp=str(ipo.source_timestamp),
+            source_url=source,
+            opening_date=str(dates.open_date),
+            closing_date=str(dates.close_date),
+        )
+        try:
+            text, evidence = await service.public_ipo_snapshot(
+                db, ipo_id, closing=row.kind == "IPO_CLOSING", manual_verification=verification
+            )
+            evidence.update(
+                manual_verification=verification, quote_key=await service.quote_key(db, ipo_id)
+            )
+            await service.assign_content(db, row, text, evidence)
+        except x_api.XError as exc:
+            raise HTTPException(409, exc.code) from None
+        row.image_png = None  # Manual date verification does not verify stale GMP imagery.
+        row.status, row.error_code = "DRAFT", None
+        row.approved_at = row.approved_by = None
+        audit(db, auth, "ipo_manually_verified", row.id)
+        await db.commit()
+    return {
+        "message": "Manual verification recorded. Review the text-only draft, then Approve and Publish now. Automatic publishing remains off for this draft."
+    }
 
 
 @router.post("/{key}/approve")

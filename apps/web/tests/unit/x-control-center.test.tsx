@@ -439,3 +439,47 @@ it('previews a single four-section post without empty thread cards', async () =>
   ).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Market Outlook' })).not.toBeInTheDocument();
 });
+
+it('requires explicit source verification before preparing a stale IPO draft', async () => {
+  const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
+    ok: true,
+    json: async () =>
+      options?.method === 'POST'
+        ? { message: 'Manual verification recorded.' }
+        : {
+            ...overview,
+            posts: [
+              {
+                id: 'stale-ipo',
+                kind: 'IPO_OPENING',
+                status: 'BLOCKED',
+                content: '',
+                error_code: 'IPO_PUBLIC_SOURCE_NOT_READY',
+                attempts: 0,
+                evidence: {},
+              },
+            ],
+          },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<XControlCenter csrf="token" />);
+  const button = await screen.findByRole('button', { name: 'Save verification and prepare draft' });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Verification source and notes'), {
+    target: { value: 'Verified official IPO schedule today' },
+  });
+  expect(button).toBeDisabled();
+  fireEvent.click(
+    screen.getByLabelText('I independently verified these IPO dates and status today.'),
+  );
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/v1/admin/x/stale-ipo/verify-ipo',
+      expect.objectContaining({
+        body: JSON.stringify({ confirmed: true, note: 'Verified official IPO schedule today' }),
+      }),
+    ),
+  );
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/publish'))).toBe(false);
+});

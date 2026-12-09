@@ -1324,3 +1324,101 @@ async def test_two_closing_ipo_previews_and_generation(db, draft_setup, monkeypa
     blocked = next(item for item in review["review"]["items"] if item["title"] == company.name)
     assert "Preview blocked: IPO_PUBLIC_SOURCE_NOT_READY" in blocked["content"]
     assert "Fresh feed" in blocked["content"]
+
+
+@pytest.mark.parametrize(
+    "age,expected", [(86399, True), (86400, True), (86401, False), (-1, False)]
+)
+async def test_x_ipo_feed_has_fixed_24_hour_limit(db, draft_setup, monkeypatch, age, expected):
+    _, ipo, _ = draft_setup
+    monkeypatch.setattr(settings(), "x_max_age_hours", 168)
+    ipo.source_timestamp = m.now() - timedelta(seconds=age)
+    dates = await db.scalar(select(m.IPODate).where(m.IPODate.ipo_id == ipo.id))
+    checks, _ = await service.public_ipo_review(db, ipo, dates)
+    assert checks["Fresh feed"] is expected
+
+
+async def test_ipo_review_explains_fresh_feed_after_schedule(db, draft_setup, monkeypatch):
+    from apps.api.x_routes import GenerateInput, review_sources
+
+    _, ipo, account = draft_setup
+    original = m.now()
+    afternoon = original.replace(hour=7, minute=1)
+    monkeypatch.setattr(m, "now", lambda: afternoon)
+    ipo.source_timestamp = afternoon - timedelta(seconds=37)
+    account.schedules = {"IPO_OPENING": {"enabled": True, "time": "09:00", "auto_publish": True}}
+    account.auto_publish = True
+    await db.commit()
+    result = await review_sources(GenerateInput(kind="IPO_OPENING"), auth=None, db=db)
+    item = result["review"]["items"][0]
+    assert item["checks"]["Fresh feed"] is True
+    dispatch = item["evidence"]["publishing_status"]
+    assert dispatch["within_generation_window"] is False
+    assert dispatch["draft_status"] == "NOT_CREATED"
+    assert dispatch["freshness_limit_hours"] == 24
+    assert not await service.generate_scheduled(db, "IPO_OPENING")
+
+
+async def test_manual_stale_ipo_verification_requires_review_and_never_autopublishes(
+    db, draft_setup, admin_client, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lock():
+        yield
+
+    monkeypatch.setattr(service, "operation_lock", lock)
+    _, ipo, account = draft_setup
+    ipo.source_timestamp = m.now() - timedelta(days=3)
+    account.auto_publish = True
+    account.schedules = {"IPO_OPENING": {"enabled": True, "time": "08:45", "auto_publish": True}}
+    await db.commit()
+    row = (await service.generate_scheduled(db, "IPO_OPENING"))[0]
+    assert row.status == "BLOCKED"
+    response = await admin_client.post(
+        f"/api/v1/admin/x/{row.id}/verify-ipo",
+        json={"confirmed": False, "note": "Checked official issue schedule"},
+    )
+    assert response.status_code == 422
+    response = await admin_client.post(
+        f"/api/v1/admin/x/{row.id}/verify-ipo",
+        json={"confirmed": True, "note": "Checked official issue schedule and status today"},
+    )
+    assert response.status_code == 200, response.text
+    await db.refresh(row)
+    assert row.status == "DRAFT" and row.image_png is None and row.approved_at is None
+    assert row.evidence["manual_verification"]["admin_id"]
+    assert not await service.generate_scheduled(db, "IPO_OPENING")
+    assert (await admin_client.post(f"/api/v1/admin/x/{row.id}/publish")).status_code == 409
+    assert (await admin_client.post(f"/api/v1/admin/x/{row.id}/approve")).status_code == 200
+    await db.refresh(row)
+    send = AsyncMock(return_value={"data": {"id": "987"}})
+    monkeypatch.setattr(x_api, "request", send)
+    await service.publish(db, row.id)
+    assert row.status == "PUBLISHED" and send.await_count == 1
+
+
+async def test_manual_ipo_override_cannot_bypass_conflicts_or_changed_data(db, draft_setup):
+    _, ipo, _ = draft_setup
+    ipo.source_timestamp = m.now() - timedelta(days=3)
+    dates = await db.scalar(select(m.IPODate).where(m.IPODate.ipo_id == ipo.id))
+    _, source = await service.public_ipo_review(db, ipo, dates)
+    verification = dict(
+        admin_id="admin",
+        verified_at=m.now().isoformat(),
+        ipo_id=ipo.id,
+        source_timestamp=str(ipo.source_timestamp),
+        source_url=source,
+        opening_date=str(dates.open_date),
+        closing_date=str(dates.close_date),
+    )
+    text, _ = await service.public_ipo_snapshot(db, ipo.id, manual_verification=verification)
+    assert "opens today" in text
+    ipo.quality = "CONFLICT"
+    with pytest.raises(x_api.XError, match="IPO_PUBLIC_SOURCE_NOT_READY"):
+        await service.public_ipo_snapshot(db, ipo.id, manual_verification=verification)
+    ipo.quality = "UNVERIFIED"
+    dates.close_date += timedelta(days=1)
+    with pytest.raises(x_api.XError, match="VERIFICATION_EXPIRED_OR_CHANGED"):
+        await service.public_ipo_snapshot(db, ipo.id, manual_verification=verification)

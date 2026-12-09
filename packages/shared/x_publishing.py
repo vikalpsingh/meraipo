@@ -136,9 +136,17 @@ async def validate_post(db, row):
         ):
             raise x_api.XError("SOURCE_CHANGED_REGENERATE")
     elif row.kind != "MANUAL":
-        text, _ = await snapshot(
-            db, row.evidence.get("ipo_id"), row.kind == "IPO_OPENING", row.kind == "IPO_CLOSING"
-        )
+        if row.kind in ("IPO_OPENING", "IPO_CLOSING") and row.evidence.get("manual_verification"):
+            text, _ = await public_ipo_snapshot(
+                db,
+                row.evidence.get("ipo_id"),
+                closing=row.kind == "IPO_CLOSING",
+                manual_verification=row.evidence["manual_verification"],
+            )
+        else:
+            text, _ = await snapshot(
+                db, row.evidence.get("ipo_id"), row.kind == "IPO_OPENING", row.kind == "IPO_CLOSING"
+            )
         if text != row.content:
             raise x_api.XError("SOURCE_CHANGED_REGENERATE")
         if row.kind in ("IPO_OPENING", "IPO_CLOSING"):
@@ -280,6 +288,8 @@ async def generate_scheduled(db, kind, manual=False):
     for ipo_id in ids:
         key = f"{kind}:{local.date()}:{ipo_id or 'market'}"
         row = await db.scalar(select(m.XPost).where(m.XPost.dedupe_key == key))
+        if row and row.evidence.get("manual_verification"):
+            continue  # Explicitly reviewed IPO drafts require manual Approve and Publish now.
         if row and market_stage and row.status == "RESEARCHED":
             if minute < validation_minute:
                 return []
@@ -683,10 +693,7 @@ async def public_ipo_review(db, ipo, dates, closing=False, current=False):
             )
         ),
         "Fresh feed": bool(
-            ipo.source_timestamp
-            and now - timedelta(hours=settings().x_max_age_hours)
-            <= utc(ipo.source_timestamp)
-            <= now
+            ipo.source_timestamp and now - timedelta(hours=24) <= utc(ipo.source_timestamp) <= now
         ),
         "Open or upcoming": ipo.status in ("OPEN", "UPCOMING"),
         "No flagged data conflict": (ipo.quality or "").upper()
@@ -701,7 +708,7 @@ async def public_ipo_review(db, ipo, dates, closing=False, current=False):
     return checks, source
 
 
-async def public_ipo_snapshot(db, ipo_id, closing=False, current=False):
+async def public_ipo_snapshot(db, ipo_id, closing=False, current=False, manual_verification=None):
     now = m.now()
     day = now.astimezone(IST).date()
     if not trading_day(await load_market_settings(db), day):
@@ -716,6 +723,30 @@ async def public_ipo_snapshot(db, ipo_id, closing=False, current=False):
     ).all()
     for ipo, dates, company in rows:
         checks, source = await public_ipo_review(db, ipo, dates, closing, current)
+        if manual_verification:
+            from datetime import datetime
+
+            v = manual_verification
+            try:
+                stamp = datetime.fromisoformat(v["verified_at"])
+                valid = (
+                    v.get("admin_id")
+                    and v.get("ipo_id") == ipo.id
+                    and v.get("source_timestamp") == str(ipo.source_timestamp)
+                    and v.get("opening_date") == str(dates.open_date)
+                    and v.get("closing_date") == str(dates.close_date)
+                    and v.get("source_url") == source
+                    and stamp.tzinfo
+                    and now - timedelta(hours=24) <= stamp <= now
+                    and stamp.astimezone(IST).date() == day
+                    and ipo.source_timestamp
+                    and utc(ipo.source_timestamp) <= now
+                )
+            except (ValueError, KeyError, TypeError):
+                valid = False
+            if not valid:
+                raise x_api.XError("IPO_MANUAL_VERIFICATION_EXPIRED_OR_CHANGED")
+            checks["Fresh feed"] = True
         if not all(checks.values()):
             error = x_api.XError("IPO_PUBLIC_SOURCE_NOT_READY")
             error.review = {
