@@ -20,7 +20,7 @@ VERSION = "morning-v1"
 URL = "https://www.meraipo.com/"
 
 
-def validate_edits(canonical, edited):
+def validate_edits(canonical, edited, limit=280):
     """Only rearrange verified whole lines; new facts/claims require fresh research."""
     from packages.shared.x_publishing import weighted_length
 
@@ -31,7 +31,7 @@ def validate_edits(canonical, edited):
         if (
             before[:2] != after[:2]
             or sorted(before[2:]) != sorted(after[2:])
-            or weighted_length(proposed) > 280
+            or weighted_length(proposed) > limit
             or (URL in proposed and after[-1] != URL)
         ):
             raise XError("THREAD_EDIT_REQUIRES_VERIFIED_LINES")
@@ -40,7 +40,11 @@ def validate_edits(canonical, edited):
 def approved_parts(evidence, now):
     canonical, report = build(evidence, now)
     if evidence.get("thread_edited"):
-        validate_edits(canonical, evidence["thread_parts"])
+        validate_edits(
+            canonical,
+            evidence["thread_parts"],
+            25000 if evidence.get("morning_format") == "morning-premium-v1" else 280,
+        )
         return evidence["thread_parts"], report
     return canonical, report
 
@@ -186,8 +190,9 @@ def build(evidence, now):
         if k in points
     ]
     count = 4 if events or extras else 3
+    premium = evidence.get("morning_format") == "morning-premium-v1"
     single = evidence.get("morning_format") == "morning-single-v1"
-    v2 = single or evidence.get("morning_format") == "morning-v2"
+    v2 = premium or single or evidence.get("morning_format") == "morning-v2"
     if v2 and count != 4:
         failure = XError("MORNING_OUTLOOK_INSUFFICIENT_DATA")
         failure.review = {
@@ -255,7 +260,7 @@ def build(evidence, now):
     if count == 4:
         sections.append(("Outlook", outlook))
     parts = []
-    for i, (name, lines) in enumerate(sections, 1):
+    for i, (name, lines) in enumerate([] if premium else sections, 1):
         suffix = ("\n" + URL) if i == count and not v2 else ""
         text = heading(i, name)
         for line in lines:
@@ -265,6 +270,24 @@ def build(evidence, now):
         if text == heading(i, name) + suffix:
             raise XError("MORNING_EMPTY_CARD")
         parts.append(text)
+    if premium:
+        titles = [
+            "India Market Update",
+            "Global Market Pulse",
+            "India Sector Watch",
+            "Market Outlook",
+        ]
+        text = (
+            f"{BRAND} | {day.day} {day:%b %Y}\n\n"
+            + "\n\n".join(
+                title + "\n" + "\n".join(lines)
+                for title, (_, lines) in zip(titles, sections, strict=True)
+            )
+            + "\n\n#Nifty #StockMarket"
+        )
+        if weighted_length(text) > 25000:
+            raise XError("MARKET_PREMIUM_POST_TOO_LONG")
+        parts = [text]
     if single:
         parts = [single_post(core, globals_, sectors, events, extras, day)]
     return parts, {
@@ -272,7 +295,13 @@ def build(evidence, now):
         "generated_at_ist": day.isoformat(),
         "market_status": "TRADING_DAY",
         "publication_status": "READY",
-        "format_version": "morning-single-v1" if single else "morning-v2" if v2 else VERSION,
+        "format_version": "morning-premium-v1"
+        if premium
+        else "morning-single-v1"
+        if single
+        else "morning-v2"
+        if v2
+        else VERSION,
         "market_sentiment": bias,
         "data_quality": {
             "core_data_verified": True,
@@ -291,7 +320,7 @@ def build(evidence, now):
         "tweets": [
             {
                 "sequence": i + 1,
-                "category": "MARKET_BRIEF" if single else sections[i][0],
+                "category": "MARKET_BRIEF" if single or premium else sections[i][0],
                 "text": text,
                 "character_count": weighted_length(text),
             }

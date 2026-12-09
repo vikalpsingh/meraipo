@@ -1008,8 +1008,9 @@ function ThreadCards({
               {text ? (
                 <>
                   <p>
-                    {index + 1}/{parts.length} · {count(text)}/280 · Source checks passed at
-                    generation
+                    {index + 1}/{parts.length} · {count(text)}/
+                    {post.evidence.morning_format === 'morning-premium-v1' ? 25000 : 280} · Source
+                    checks passed at generation
                   </p>
                   {editing ? (
                     <textarea

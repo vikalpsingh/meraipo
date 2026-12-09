@@ -147,7 +147,12 @@ async def validate_post(db, row):
                 raise x_api.XError("GMP_CHANGED_REGENERATE")
     if not row.content.strip():
         raise x_api.XError("EMPTY_DRAFT")
-    if weighted_length(row.content) > 280:
+    if weighted_length(row.content) > (
+        25000
+        if row.kind in ("MARKET_DAILY", "MARKET_TEST")
+        and row.evidence.get("morning_format") == "morning-premium-v1"
+        else 280
+    ):
         raise x_api.XError("DRAFT_TOO_LONG")
 
 
@@ -190,7 +195,7 @@ async def generate_market_brief(db, now):
             if text != "SKIP_POST":
                 return text, {
                     **evidence,
-                    "morning_format": "morning-single-v1",
+                    "morning_format": "morning-premium-v1",
                     "intelligence": row.evidence.get("intelligence", {}),
                     "model": "deterministic fallback",
                     "fallback_reason": failure.code,
@@ -414,7 +419,11 @@ async def assign_content(db, row, text, evidence, *, prepare_thread=True):
                 parts = render_thread(evidence, m.now())
         except x_api.XError as exc:
             exc.review = {**evidence, **getattr(exc, "review", {})}
-            if evidence.get("morning_format") in {"morning-v2", "morning-single-v1"}:
+            if evidence.get("morning_format") in {
+                "morning-v2",
+                "morning-single-v1",
+                "morning-premium-v1",
+            }:
                 exc.review.update(publication_status="INSUFFICIENT_DATA", tweets=[])
             raise
         evidence = {

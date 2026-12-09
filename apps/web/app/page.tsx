@@ -142,7 +142,7 @@ export default async function Home({
             </svg>
           </span>
           <div className="home-alert-copy">
-            <h2 id="home-alert-title">Your IPO interests. Straight to your inbox.</h2>
+            <h2 id="home-alert-title">Email Subscription (IPO Details Straight to your → inbox.)</h2>
             <p>
               Opening-day alerts matched to your GMP preference. Only relevant IPO updates.
               Unsubscribe anytime.

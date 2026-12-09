@@ -431,7 +431,7 @@ class ManualDraftInput(BaseModel):
 
 
 class ThreadEditInput(BaseModel):
-    parts: list[str] = Field(min_length=3, max_length=4)
+    parts: list[str] = Field(min_length=1, max_length=4)
 
 
 @router.post("/{post_id}/thread-edit")
@@ -449,10 +449,14 @@ async def edit_thread(
             or row.status not in ("DRAFT", "APPROVED")
             or not row.evidence.get("morning_format")
         ):
-            raise HTTPException(409, "Only an unattempted morning thread can be edited.")
+            raise HTTPException(409, "Only an unattempted morning post or thread can be edited.")
         try:
             canonical, _ = build(row.evidence, m.now())
-            validate_edits(canonical, data.parts)
+            validate_edits(
+                canonical,
+                data.parts,
+                25000 if row.evidence.get("morning_format") == "morning-premium-v1" else 280,
+            )
         except x_api.XError as exc:
             raise HTTPException(409, exc.code) from None
         row.content = data.parts[0]
@@ -528,11 +532,17 @@ async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_se
                 {
                     **row.evidence,
                     **evidence,
-                    "morning_format": "morning-single-v1",
+                    **(
+                        {"morning_format": "morning-premium-v1"}
+                        if row.evidence.get("morning_format")
+                        else {}
+                    ),
                     "thread_edited": False,
                     "model": "deterministic regeneration",
                 },
-                prepare_thread=True,
+                prepare_thread=bool(
+                    row.evidence.get("thread_parts") or row.evidence.get("morning_format")
+                ),
             )
         except x_api.XError as exc:
             raise HTTPException(409, exc.code) from None

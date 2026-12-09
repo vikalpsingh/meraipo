@@ -442,7 +442,10 @@ def test_single_post_four_sections_and_budget(evidence):
         build(evidence, NOW)
 
 
-async def test_single_market_publication_never_creates_reply(db, evidence, monkeypatch):
+@pytest.mark.parametrize("format_name", ["morning-single-v1", "morning-premium-v1"])
+async def test_single_market_publication_never_creates_reply(
+    db, evidence, monkeypatch, format_name
+):
     monkeypatch.setattr(settings(), "x_enabled", True)
     monkeypatch.setattr(settings(), "x_monthly_post_limit", 20)
     monkeypatch.setattr(settings(), "x_daily_attempt_limit", 1)
@@ -458,7 +461,7 @@ async def test_single_market_publication_never_creates_reply(db, evidence, monke
         approved_at=NOW,
     )
     db.add(root)
-    evidence["morning_format"] = "morning-single-v1"
+    evidence["morning_format"] = format_name
     await service.assign_content(db, root, "initial", evidence)
     await db.commit()
     monkeypatch.setattr(x_api, "access_token", AsyncMock(return_value="mock"))
@@ -470,4 +473,33 @@ async def test_single_market_publication_never_creates_reply(db, evidence, monke
     assert send.await_count == 1
     assert "reply" not in send.await_args.kwargs["json"]
     assert not await db.scalar(select(m.XPost.id).where(m.XPost.status == "QUEUED"))
-    assert (await summary(db))["format_version"] == "morning-single-v1"
+    assert (await summary(db))["format_version"] == format_name
+
+
+def test_premium_retains_all_four_sections(evidence):
+    evidence["morning_format"] = "morning-premium-v1"
+    parts, report = build(evidence, NOW)
+    assert len(parts) == 1 and 280 < service.weighted_length(parts[0]) <= 25000
+    for text in [
+        "India Market Update",
+        "Global Market Pulse",
+        "India Sector Watch",
+        "Market Outlook",
+        "Nifty 25,000",
+        "Sensex 83,000",
+        "Nasdaq",
+        "IT +2.00%",
+        "PSU Bank -2.00%",
+        "RBI policy",
+    ]:
+        assert text in parts[0]
+    assert report["format_version"] == "morning-premium-v1"
+    validate_edits(parts, parts, 25000)
+    with pytest.raises(x_api.XError):
+        validate_edits(parts, parts)
+
+
+def test_premium_edit_input_accepts_one_post():
+    from apps.api.x_routes import ThreadEditInput
+
+    assert ThreadEditInput(parts=["Verified section\n" * 50]).parts

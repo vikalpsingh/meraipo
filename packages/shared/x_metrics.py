@@ -58,7 +58,8 @@ async def collect(db):
     roots = [
         r
         for r in candidates
-        if r.evidence.get("morning_format") in {"morning-v1", "morning-v2", "morning-single-v1"}
+        if r.evidence.get("morning_format")
+        in {"morning-v1", "morning-v2", "morning-single-v1", "morning-premium-v1"}
         and not r.evidence.get("thread_parent")
     ][:30]
     if not roots:
@@ -116,10 +117,11 @@ async def summary(db):
     roots = [
         p
         for p in posts
-        if p.evidence.get("morning_format") in {"morning-v1", "morning-v2", "morning-single-v1"}
+        if p.evidence.get("morning_format")
+        in {"morning-v1", "morning-v2", "morning-single-v1", "morning-premium-v1"}
         and not p.evidence.get("thread_parent")
     ]
-    active_format = roots[-1].evidence["morning_format"] if roots else "morning-single-v1"
+    active_format = roots[-1].evidence["morning_format"] if roots else "morning-premium-v1"
     roots = [r for r in roots if r.evidence["morning_format"] == active_format]
     root_ids = {r.id for r in roots}
     snapshots = (

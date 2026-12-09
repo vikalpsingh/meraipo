@@ -1,3 +1,19 @@
+# Premium market publication — December 9, 2026
+
+New drafts use morning-premium-v1 and morning_market_premium.txt. All four verified
+sections are combined in one long-form post, including observation timestamps,
+sector returns and outlook details; there is no 280-character summarisation.
+The app imposes a conservative 25,000 weighted-character ceiling only for this
+market format. IPO, results, manual posts and legacy formats retain their limits.
+The official create-post API permits text beyond 280 characters for Premium:
+https://docs.x.com/x-api/posts/create-post
+
+Deploy API, worker and web together. Generate or regenerate an unattempted market
+draft and review it. Previously approved/queued posts retain their approved text.
+No migration is needed. X account entitlement is ultimately enforced by X; rejected
+or uncertain requests use existing failure handling, with no auto-splitting or
+blind retry. No live entitlement or publication test was performed locally.
+
 # Single-post market publication — December 8, 2026
 
 New market research uses `morning_market_single.txt` and format `morning-single-v1`.

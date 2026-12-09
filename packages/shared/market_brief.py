@@ -107,7 +107,7 @@ class DraftTweet(BaseModel):
     category: Literal[
         "INDIA_MARKET", "GLOBAL_MARKET", "SECTOR_WATCH", "MARKET_OUTLOOK", "MARKET_BRIEF"
     ]
-    text: str = Field(max_length=2000)
+    text: str = Field(max_length=25000)
 
 
 class Brief(BaseModel):
@@ -120,7 +120,7 @@ class Brief(BaseModel):
     ) = None
     report_date: date | None = None
     tweets: list[DraftTweet] = Field(default_factory=list, max_length=4)
-    tweet: str = Field(max_length=2000)
+    tweet: str = Field(max_length=25000)
     market_bias: Literal[
         "POSITIVE", "CAUTIOUS_POSITIVE", "NEUTRAL", "CAUTIOUS_NEGATIVE", "NEGATIVE"
     ]

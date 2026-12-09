@@ -67,11 +67,11 @@ DOMAINS = [
     "sebi.gov.in",
 ]
 
-PROMPT_VERSION = "morning-single-v1"
+PROMPT_VERSION = "morning-premium-v1"
 MARKET_PROMPT = (
     Path(__file__)
     .with_name("prompts")
-    .joinpath("morning_market_single.txt")
+    .joinpath("morning_market_premium.txt")
     .read_text(encoding="utf-8")
 )
 
@@ -270,7 +270,7 @@ def validate_result(payload, now):
                     or [t.category for t in brief.tweets] != expected
                     or any(
                         not t.text.strip()
-                        or weighted_length(t.text) > 280
+                        or weighted_length(t.text) > (25000 if single else 280)
                         or re.search(r"https?://|www\.", t.text, re.I)
                         for t in brief.tweets
                     )
