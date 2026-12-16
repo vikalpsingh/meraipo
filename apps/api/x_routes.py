@@ -66,6 +66,7 @@ async def overview(auth=Depends(admin), db=Depends(get_session)):
             .limit(200)
         )
     ).all()
+    budget = await service.monthly_usage(db, a, today)
     await db.commit()
     return {
         "schedules": service.schedules(a),
@@ -76,7 +77,7 @@ async def overview(auth=Depends(admin), db=Depends(get_session)):
         "username": a.username,
         "auto_publish": a.auto_publish,
         "error": a.error_code,
-        "monthly_limit": settings().x_monthly_post_limit,
+        **budget,
         "daily_limit": settings().x_daily_attempt_limit,
         "test_ipos": [{"id": row.id, "name": row.name} for row in test_ipos],
         "posts": [
@@ -212,6 +213,20 @@ class AutoInput(BaseModel):
     enabled: StrictBool
 
 
+class MonthlyLimitInput(BaseModel):
+    limit: int = Field(strict=True, ge=1, le=500)
+
+
+@router.post("/monthly-limit")
+async def monthly_limit(data: MonthlyLimitInput, auth=Depends(admin), db=Depends(get_session)):
+    async with service.operation_lock():
+        a = await service.account(db)
+        a.schedules = {**(a.schedules or {}), "monthly_limit": data.limit}
+        audit(db, auth, "monthly_limit", str(data.limit))
+        await db.commit()
+    return {"message": f"Monthly limit saved: {data.limit} attempts. Effective immediately."}
+
+
 class TabPauseInput(BaseModel):
     tab: Literal["ipo", "market", "results"]
     paused: StrictBool
@@ -225,7 +240,7 @@ async def tab_pause(data: TabPauseInput, auth=Depends(admin), db=Depends(get_ses
         for kind in service.TAB_KINDS[data.tab]:
             if kind in values:
                 values[kind]["paused"] = data.paused
-        a.schedules = values
+        a.schedules = {**(a.schedules or {}), **values}
         audit(db, auth, "tab_paused" if data.paused else "tab_resumed", data.tab)
         await db.commit()
     return {
@@ -246,7 +261,7 @@ async def ipo_auto(data: AutoInput, auth=Depends(admin), db=Depends(get_session)
         values = service.schedules(a)
         for kind in ("IPO_OPENING", "IPO_CLOSING"):
             values[kind]["auto_publish"] = data.enabled
-        a.schedules = values
+        a.schedules = {**(a.schedules or {}), **values}
         audit(db, auth, "ipo_auto_on" if data.enabled else "ipo_auto_off")
         await db.commit()
     return {
@@ -297,7 +312,7 @@ async def save_schedule(data: ScheduleInput, auth=Depends(admin), db=Depends(get
                 raise HTTPException(
                     422, "Use research < validation < publishing before 09:15 IST, within one hour."
                 )
-        a.schedules = value
+        a.schedules = {**(a.schedules or {}), **value}
         audit(db, auth, "schedule_changed", data.kind)
         await db.commit()
     return {"message": "Schedule saved in IST. Disabled types also block queued publishing."}
@@ -324,7 +339,7 @@ async def market_auto(data: AutoInput, auth=Depends(admin), db=Depends(get_sessi
                 )
         value = service.schedules(a)
         value["MARKET_DAILY"]["auto_publish"] = data.enabled
-        a.schedules = value
+        a.schedules = {**(a.schedules or {}), **value}
         audit(db, auth, "market_auto_on" if data.enabled else "market_auto_off")
         await db.commit()
     return {
@@ -389,7 +404,7 @@ async def results_auto(data: AutoInput, auth=Depends(admin), db=Depends(get_sess
                 )
         value = service.schedules(a)
         value["RESULTS_DAILY"]["auto_publish"] = data.enabled
-        a.schedules = value
+        a.schedules = {**(a.schedules or {}), **value}
         audit(db, auth, "results_auto_on" if data.enabled else "results_auto_off")
         await db.commit()
     return {

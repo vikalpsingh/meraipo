@@ -67,8 +67,8 @@ for the next day; do not delete its ledger entry to bypass the spending safeguar
    Both the MeraIPO username and stored immutable user ID are checked before publishing.
 6. Fund API access and configure provider-side spending limits. No auto purchase or
    credit recharge is performed by the app. Image upload and identity reads can cost too.
-7. Set X_MONTHLY_POST_LIMIT deliberately: the default 20 is conservative and may not
-   cover a full month plus IPOs. X_DAILY_ATTEMPT_LIMIT is the legacy variable name for
+7. X_MONTHLY_POST_LIMIT defaults to 150. Save a limit (1–500) in MeraAdmin → X publishing
+   to override the environment immediately for subsequent sends. Usage resets each IST month. X_DAILY_ATTEMPT_LIMIT is the legacy variable name for
    the per-post attempt cap (default 1). Monthly limits count all attempts and failures.
 8. MeraAdmin → X publishing → Connect @MeraIPO. Complete consent while signed in as
    the intended account. OAuth state is one-time, session-bound and expires in 10 minutes.

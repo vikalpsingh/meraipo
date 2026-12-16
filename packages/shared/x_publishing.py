@@ -29,6 +29,30 @@ DEFAULT_SCHEDULES = {
 }
 
 
+async def monthly_usage(db, a, day):
+    start = day.replace(day=1)
+    reset = (start + timedelta(days=32)).replace(day=1)
+    post = m.XPost
+    rows = await db.execute(
+        select(post.kind, func.sum(post.attempts))
+        .where(post.trading_date >= start, post.trading_date < reset, post.attempts > 0)
+        .group_by(post.kind)
+        .order_by(post.kind)
+    )
+    categories = dict(rows.all())
+    used = sum(categories.values())
+    limit = (a.schedules or {}).get("monthly_limit", settings().x_monthly_post_limit)
+    return {
+        "monthly_limit": limit,
+        "usage": {
+            "used": used,
+            "remaining": max(0, limit - used),
+            "categories": categories,
+            "reset": reset.isoformat(),
+        },
+    }
+
+
 def schedules(a):
     return {
         k: {"paused": False, **v, **(a.schedules or {}).get(k, {})}
@@ -905,14 +929,11 @@ async def publish(db, key):
         1 if row.evidence.get("recovery_authorized") else 0
     ):
         raise x_api.XError("DAILY_ATTEMPT_LIMIT")
-    month = row.trading_date.replace(day=1)
-    attempts = await db.scalar(
-        select(func.coalesce(func.sum(m.XPost.attempts), 0)).where(m.XPost.trading_date >= month)
-    )
+    budget = await monthly_usage(db, a, row.trading_date)
     remaining = len(row.evidence.get("thread_parts", [row.content])) - row.evidence.get(
         "thread_index", 0
     )
-    if attempts + remaining > c.x_monthly_post_limit:
+    if remaining > budget["usage"]["remaining"]:
         raise x_api.XError("MONTHLY_ATTEMPT_LIMIT")
     token = await x_api.access_token(db, a)
     user = await x_api.identity(token)

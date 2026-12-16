@@ -54,6 +54,7 @@ class Observation(Point):
         "sp500",
         "nikkei",
         "hang_seng",
+        "kospi",
         "brent",
         "gold_usd",
         "gold_inr",
@@ -86,7 +87,7 @@ class Event(BaseModel):
 class Intelligence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     observations: list[Observation] = Field(default_factory=list, max_length=24)
-    sectors: list[Point] = Field(default_factory=list, max_length=6)
+    sectors: list[Point] = Field(default_factory=list, max_length=8)
     events: list[Event] = Field(default_factory=list, max_length=6)
 
 

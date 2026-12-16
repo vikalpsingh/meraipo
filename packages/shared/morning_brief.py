@@ -54,6 +54,7 @@ LABELS = {
     "nasdaq": "Nasdaq",
     "sp500": "S&P 500",
     "nikkei": "Nikkei",
+    "kospi": "KOSPI",
     "hang_seng": "Hang Seng",
     "brent": "Brent $/bbl",
     "gold_usd": "Gold $/oz",
@@ -108,10 +109,12 @@ def validated(evidence, now):
             if p.metric in {"dow", "nasdaq", "sp500", "fii", "dii"}
             else timedelta(hours=18)
         )
-        if p.metric.startswith("gift") or p.metric in {"nikkei", "hang_seng"}:
+        if p.metric.startswith("gift") or p.metric in {"nikkei", "hang_seng", "kospi"}:
             age = timedelta(minutes=60)
         if p.metric in ("dow", "nasdaq", "sp500"):
             age = global_max_age(p.model_copy(update={"label": LABELS[p.metric]}), now)
+        if p.metric in {"vix", "bank_nifty", "advances", "declines"}:
+            age = timedelta(hours=96)
         if p.metric == "repo_rate":
             age = timedelta(hours=96)
         okay = (
@@ -130,6 +133,8 @@ def validated(evidence, now):
             okay = okay and str(p.trading_date) == core["previous_session"]
         if p.metric == "repo_rate":
             okay = okay and p.context == "release" and 0 <= p.value <= 100 and p.change_pct is None
+        if p.metric in {"vix", "bank_nifty"}:
+            okay = okay and p.context == "previous_close" and p.value > 0
         if p.previous_value is not None and p.change_pct is not None:
             okay = (
                 okay
@@ -175,11 +180,111 @@ def validated(evidence, now):
     return core, valid, sectors, sorted(events, key=lambda e: e.occurs_at), warnings
 
 
+def premium_post(core, points, markets, quotes, sectors, events, day):
+    def marker(change):
+        return "🟢" if change and change > 0 else "🔴" if change else "•"
+
+    changes = [p.change_pct for p in markets if p.change_pct is not None]
+    up = sum(c > 0 for c in changes)
+    down = sum(c < 0 for c in changes)
+    lead = (
+        f"Global indices: {up} up, {down} down, {len(changes) - up - down} flat"
+        if changes
+        else "Global levels"
+    )
+    cue = points.get("gift_premium")
+    if cue:
+        lead = f"GIFT vs spot: {cue.value:+,.0f} pts · {lead}"
+    blocks = [f"{BRAND} | {day:%d %b %Y}\n{lead}"]
+    prior = date.fromisoformat(core["previous_session"])
+    india = [f"🇮🇳 India Market Update · {prior:%d %b} close"]
+    for key, name in (("nifty", "Nifty"), ("sensex", "Sensex"), ("bank_nifty", "Bank Nifty")):
+        p = points.get(key) if key == "bank_nifty" else Point.model_validate(core["data"][key])
+        if p:
+            change = f" ({p.change_pct:+.2f}%)" if p.change_pct is not None else ""
+            india.append(f"• {name} {p.value:,.0f}{change}")
+    vix = points.get("vix")
+    if vix:
+        india.append(f"• India VIX {vix.value:.2f}")
+    for key in ("fii", "dii"):
+        if p := points.get(key):
+            side = "buying" if p.value > 0 else "selling" if p.value < 0 else "flat"
+            india.append(f"• {key.upper()} net {side}: ₹{abs(p.value):,.2f} Cr")
+    if "advances" in points and "declines" in points:
+        india.append(
+            f"• Breadth: {points['advances'].value:,} advances / {points['declines'].value:,} declines"
+        )
+    blocks.append("\n".join(india))
+    for key in ("gift_level", "gift_premium"):
+        if p := points.get(key):
+            value = f"{p.value:,.0f}" if key == "gift_level" else f"{p.value:+,.0f} pts vs spot"
+            blocks.append(f"GIFT Nifty {value} · {p.as_of.astimezone(IST):%H:%M} IST")
+    blocks.append(
+        "🌍 Global Market Pulse\n"
+        + "\n".join(
+            f"{marker(p.change_pct)} {line}" for p, line in zip(markets, quotes, strict=True)
+        )
+    )
+    macro = [
+        f"• {LABELS[k]}: {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b %H:%M} IST"
+        for k in ("usd_inr", "brent", "gold_usd", "gold_inr", "us10y", "repo_rate")
+        if (p := points.get(k))
+    ]
+    if macro:
+        blocks.append("💰 Currency, commodities & rates\n" + "\n".join(macro))
+    rotation = ["📊 India Sector Watch · previous session"]
+    for label, group in (
+        ("🟢 Leaders", [p for p in sectors if p.change_pct > 0]),
+        ("🔴 Laggards", [p for p in reversed(sectors) if p.change_pct < 0]),
+    ):
+        if group:
+            rotation.append(
+                label + ": " + " · ".join(f"{p.label} {p.change_pct:+.2f}%" for p in group[:4])
+            )
+    if len(rotation) > 1:
+        blocks.append("\n".join(rotation))
+    if events:
+        blocks.append(
+            "⚡ Key market triggers\n"
+            + "\n".join(
+                f"• {EVENTS[e.code]} · {e.occurs_at.astimezone(IST):%H:%M} IST" for e in events
+            )
+        )
+    bias = "No clear opening signal."
+    if cue and cue.value:
+        bias = "GIFT indicates a firmer open." if cue.value > 0 else "GIFT indicates a softer open."
+        if (cue.value > 0 and down > up) or (cue.value < 0 and up > down):
+            bias += (
+                " Most tracked global moves point the other way."
+                if max(up, down) * 2 > len(changes)
+                else " Global cues are mixed."
+            )
+    blocks.append(
+        f"🎯 Market Outlook\n{bias} Watch whether {sectors[0].label} continues to outperform {sectors[-1].label} and whether market breadth confirms the opening move."
+    )
+    if vix:
+        spot = Decimal(core["data"]["nifty"]["value"])
+        move = spot * vix.value / 100 / Decimal(252).sqrt()
+        inner, outer = move / 2, move * Decimal("0.61")
+        blocks.append(
+            f"📐 Nifty volatility guide · ±{move:,.0f} points\n"
+            f"Upper: {spot + move:,.0f} · Inner zone: {spot + inner:,.0f}–{spot + outer:,.0f}\n"
+            f"Previous close: {spot:,.0f}\n"
+            f"Lower: {spot - move:,.0f} · Inner zone: {spot - outer:,.0f}–{spot - inner:,.0f}\n"
+            "Estimate: close × (India VIX / 100) ÷ √252. Inner zones show 50–61% of the move. "
+            "These are reference levels, not targets or a directional forecast."
+        )
+    blocks.append("#StockMarket #Nifty #MarketUpdate")
+    return "\n\n".join(blocks), bias
+
+
 def build(evidence, now):
     from packages.shared.x_publishing import weighted_length
 
     core, points, sectors, events, warnings = validated(evidence, now)
-    globals_ = [points[k] for k in ("dow", "nasdaq", "sp500", "nikkei", "hang_seng") if k in points]
+    globals_ = [
+        points[k] for k in ("dow", "nasdaq", "sp500", "nikkei", "hang_seng", "kospi") if k in points
+    ]
     if not globals_ and core["data"].get("global_cue"):
         globals_ = [Point.model_validate(core["data"]["global_cue"])]
     if not globals_ or len(sectors) < 2:
@@ -193,6 +298,8 @@ def build(evidence, now):
     premium = evidence.get("morning_format") == "morning-premium-v1"
     single = evidence.get("morning_format") == "morning-single-v1"
     v2 = premium or single or evidence.get("morning_format") == "morning-v2"
+    if premium and any(k in points for k in ("vix", "gift_premium", "gold_inr")):
+        count = 4
     if v2 and count != 4:
         failure = XError("MORNING_OUTLOOK_INSUFFICIENT_DATA")
         failure.review = {
@@ -271,20 +378,7 @@ def build(evidence, now):
             raise XError("MORNING_EMPTY_CARD")
         parts.append(text)
     if premium:
-        titles = [
-            "India Market Update",
-            "Global Market Pulse",
-            "India Sector Watch",
-            "Market Outlook",
-        ]
-        text = (
-            f"{BRAND} | {day.day} {day:%b %Y}\n\n"
-            + "\n\n".join(
-                title + "\n" + "\n".join(lines)
-                for title, (_, lines) in zip(titles, sections, strict=True)
-            )
-            + "\n\n#Nifty #StockMarket"
-        )
+        text, bias = premium_post(core, points, globals_, global_lines, sectors, events, day)
         if weighted_length(text) > 25000:
             raise XError("MARKET_PREMIUM_POST_TOO_LONG")
         parts = [text]

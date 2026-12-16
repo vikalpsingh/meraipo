@@ -503,3 +503,20 @@ def test_premium_edit_input_accepts_one_post():
     from apps.api.x_routes import ThreadEditInput
 
     assert ThreadEditInput(parts=["Verified section\n" * 50]).parts
+
+
+def test_premium_vix_and_flows(evidence):
+    evidence["morning_format"] = "morning-premium-v1"
+    base = evidence["data"]["nifty"]
+    evidence["intelligence"]["observations"] = [
+        {**base, "change_pct": None, "metric": key, "value": value}
+        for key, value in (("vix", 15), ("fii", -120), ("bank_nifty", 64000))
+    ]
+    [text], _ = build(evidence, NOW)
+    assert "Bank Nifty 64,000" in text
+    assert "FII net selling" in text
+    assert "Upper: 25,236" in text and "Lower: 24,764" in text
+    assert text.endswith("#StockMarket #Nifty #MarketUpdate")
+    evidence["intelligence"]["observations"][0]["trading_date"] = "2026-12-04"
+    [text], _ = build(evidence, NOW)
+    assert "volatility guide" not in text

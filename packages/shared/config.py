@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     x_client_secret: SecretStr = SecretStr("")
     x_redirect_uri: str = ""
     x_expected_user_id: str = ""
-    x_monthly_post_limit: int = Field(default=20, ge=1, le=500)
+    x_monthly_post_limit: int = Field(default=150, ge=1, le=500)
     x_daily_attempt_limit: int = Field(default=1, ge=1, le=3)
     x_max_age_hours: int = Field(default=24, ge=1, le=48)
     environment: str = "development"

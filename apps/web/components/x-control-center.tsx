@@ -59,6 +59,7 @@ type Overview = {
   auto_publish: boolean;
   error: string | null;
   monthly_limit: number;
+  usage?: { used: number; remaining: number; reset: string; categories: Record<string, number> };
   daily_limit: number;
   posts: Post[];
 };
@@ -173,6 +174,84 @@ export function XControlCenter({ csrf }: { csrf: string }) {
       </button>
       {data && (
         <>
+          {data.usage && (
+            <section className="panel">
+              <h3>Monthly X publishing limit</h3>
+              <p>
+                <strong>
+                  {data.usage.used} of {data.monthly_limit} attempts used
+                </strong>
+                {' · '}
+                {data.usage.remaining} remaining · Resets {data.usage.reset} (IST)
+              </p>
+              <progress
+                aria-label="Monthly attempts used"
+                style={{ width: '100%' }}
+                max={data.monthly_limit}
+                value={Math.min(data.usage.used, data.monthly_limit)}
+              />
+              {data.usage.used >= data.monthly_limit * 0.75 && (
+                <p role="status">
+                  {!data.usage.remaining
+                    ? 'Limit reached. Publishing is paused until reset or a limit increase.'
+                    : data.usage.used >= data.monthly_limit * 0.9
+                      ? 'At least 90% used. Check the remaining budget.'
+                      : 'At least 75% of your monthly attempts have been used.'}
+                </p>
+              )}
+              <form
+                style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const limit = Number(new FormData(event.currentTarget).get('limit'));
+                  void action('monthly-limit', { limit });
+                }}
+              >
+                <label>
+                  Monthly attempts (1–500){' '}
+                  <input
+                    key={data.monthly_limit}
+                    name="limit"
+                    type="number"
+                    required
+                    min={1}
+                    max={500}
+                    defaultValue={data.monthly_limit}
+                  />
+                </label>
+                <button type="submit" disabled={busy}>
+                  Save monthly limit
+                </button>
+              </form>
+              <p>
+                Shared across all categories, including failed attempts. Changes apply immediately
+                and do not reset usage.
+              </p>
+              <details>
+                <summary>Attempts by category</summary>
+                {data.usage.used ? (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Post category</th>
+                        <th>Attempts</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(data.usage.categories).map(([kind, count]) => (
+                        <tr key={kind}>
+                          <th scope="row">{kind.split('_').join(' ')}</th>
+                          <td>{count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p>No attempts this month.</p>
+                )}
+              </details>
+            </section>
+          )}
           <p>
             Integration: {data.enabled ? 'Enabled' : 'Disabled on server'} · Account:{' '}
             {data.connected ? '@' + data.username : 'Not connected'} · Mode:{' '}
@@ -507,8 +586,8 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 <h3>MeraIPO Morning Market Brief</h3>
                 <p>
                   Research starts 10 minutes before the scheduled publishing time; validation starts
-                  5 minutes before. Default: 08:20 → 08:25 → 08:30 IST. Trading days only. Replies
-                  follow sequentially.
+                  5 minutes before. Default: 08:20 → 08:25 → 08:30 IST. Trading days only. One long X post with opening cues, global markets, sector moves,
+                  events and a Nifty range when the previous India VIX close is verified.
                 </p>
                 <h3>Test OpenAI connection and GPT response</h3>
                 <p>
@@ -981,7 +1060,7 @@ function ThreadCards({
   const [feedback, setFeedback] = useState('');
   const titles =
     parts.length === 1
-      ? ['Daily market update · four sections']
+      ? ['Daily market update · single post']
       : ['India Market Update', 'Global Market Pulse', 'India Sector Watch', 'Market Outlook'];
   const root = String(post.evidence.thread_root || post.id);
   const records = posts.filter((p) => p.id === root || p.evidence.thread_root === root);

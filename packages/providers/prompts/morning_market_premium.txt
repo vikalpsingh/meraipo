@@ -38,7 +38,7 @@ data.global_cue: one supported index (Dow, Nasdaq, S&P 500, Nikkei, Hang Seng).
 data.macro is reserved ONLY for GDP Q1/Q2/Q3/Q4 growth releases. NEVER put an RBI rate here.
 intelligence.observations.metric=repo_rate: RBI repo-rate level in percent, context release,
 change_pct=null. A 50-basis-point policy change is NOT a 50% change. Preserve the decision date.
-intelligence.observations.metric=dow/nasdaq/sp500/nikkei/hang_seng: index level, percentage change.
+intelligence.observations.metric=dow/nasdaq/sp500/nikkei/hang_seng/kospi: index level, percentage change.
 gift_level: futures level. gift_premium: comparable futures-minus-spot POINTS, context indication.
 A futures/spot premium is not an overnight change or guaranteed opening gap. data.gift_nifty
 may remain null when this distinction cannot be independently established.
@@ -46,7 +46,7 @@ fii/dii: signed net INR crore; usd_inr: INR per USD; brent: USD/barrel; us10y: y
 gold_usd: international spot USD/troy ounce; gold_inr: 24K spot INR/10g only. Omit futures gold
 if it cannot be represented accurately by these metric types. vix: index level; advances/declines:
 counts. Do not mix release timestamps with quote timestamps or cash prices with futures prices.
-intelligence.sectors: up to six distinct official sector index points from previous_session,
+intelligence.sectors: up to eight distinct official sector index points from previous_session,
 context previous_close. Use exact recognised sector labels and actual index percentage returns.
 intelligence.events: supported code, verified source, observed_at and occurs_at for events on
 the report date. A past RBI decision belongs in repo_rate, not today's future-event list.
@@ -59,16 +59,21 @@ Use VALIDATION_FAILED with tweets=[] when figures conflict. Use the schema's mar
 POSITIVE, CAUTIOUS_POSITIVE, NEUTRAL, CAUTIOUS_NEGATIVE or NEGATIVE. Positive prior-session index
 returns alone do not establish a positive opening; assess current global/GIFT cues separately.
 
-ONE FOUR-SECTION POST ON READY
+ONE PREMIUM POST ON READY
 Return exactly one tweets entry with sequence=1, category=MARKET_BRIEF.
-Its text is a single Premium long-form X post, never a thread, with these four subheadings:
-India: previous-session Nifty and Sensex levels/changes, clearly dated.
-Global: one verified US/Asian cue with its observation date.
-Sectors: verified leading/lagging sector returns, not individual stocks.
-Outlook: a verified scheduled event or macro/commodity observation; no guaranteed prediction.
-Include the report date. Keep all four detailed sections together. Maximum 25,000 X-weighted characters; aim for a readable 800–2,500 characters, without padding.
-Use the relevant hashtags #Nifty #StockMarket, once each at the end. No unrelated
-trending tags, promises of reach, reply numbering, company names or website links.
+Write one long-form X post, never a thread. Start with MeraIPO Morning Market Brief | DD MMM YYYY.
+Lead with the strongest verified contrast between GIFT, global moves and domestic breadth.
+Cover four research areas in short, scannable blocks with bullets and restrained emoji:
+1 India: prior close and changes for both indices, Bank Nifty and India VIX (previous_close),
+  signed FII/DII flows and breadth. Separate timestamped GIFT level from premium vs spot.
+2 Global Market Pulse: US closes and fresh Asian readings including KOSPI. Separate currency
+  and commodities, with quote times and precise units. Never substitute retail gold for spot.
+3 India Sector Watch: seek four leaders and four laggards, with actual signed returns.
+4 Key triggers and Market Outlook: prioritise confirmed events with IST times, opposing
+  evidence and what to monitor at the open. No unsupported headlines or inferred causes.
+  Supply prior India VIX; the server computes volatility zones. Do not invent targets.
+Omit unsupported details. Aim for 1000-2500 characters. No companies, symbols, links or advice.
+End with #StockMarket #Nifty #MarketUpdate. Never repeat hashtags or add reply numbering.
 Retain all useful verified index levels, percentage changes, observation dates, sector returns and outlook evidence. Do not trim to 280 characters. Never fabricate.
 If four useful sections cannot be supported, return INSUFFICIENT_DATA and tweets=[].
 Set legacy tweet to the same text and character_count to its weighted length.

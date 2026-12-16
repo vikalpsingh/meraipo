@@ -129,3 +129,21 @@ async def test_pause_between_parts_holds_next_reply(db, root, monkeypatch):
     with pytest.raises(x_api.XError, match="X_TAB_PAUSED"):
         await service.publish(db, second.id)
     assert send.await_count == 1 and second.status == "QUEUED"
+
+
+async def test_saved_monthly_limit_and_reset(db, root):
+    a = await service.account(db)
+    a.schedules = {**(a.schedules or {}), "monthly_limit": 2}
+    root.attempts = 1
+    db.add(m.XPost(kind="MANUAL", trading_date=NOW.date(), attempts=2, status="FAILED"))
+    await db.commit()
+    budget = await service.monthly_usage(db, a, NOW.date())
+    assert budget["usage"] == {
+        "used": 3,
+        "remaining": 0,
+        "reset": "2027-01-01",
+        "categories": {root.kind: 1, "MANUAL": 2},
+    }
+    assert (await service.monthly_usage(db, a, NOW.date().replace(year=2027, month=1)))[
+        "usage"
+    ]["remaining"] == 2
