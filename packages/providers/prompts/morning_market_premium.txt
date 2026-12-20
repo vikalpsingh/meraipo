@@ -45,8 +45,13 @@ may remain null when this distinction cannot be independently established.
 fii/dii: signed net INR crore; usd_inr: INR per USD; brent: USD/barrel; us10y: yield percent.
 gold_usd: international spot USD/troy ounce; gold_inr: 24K spot INR/10g only. Omit futures gold
 if it cannot be represented accurately by these metric types. vix: index level; advances/declines:
-counts. Do not mix release timestamps with quote timestamps or cash prices with futures prices.
-intelligence.sectors: up to eight distinct official sector index points from previous_session,
+counts. For Nifty 500 breadth use label "Nifty 500" on both counts; never mix universes.
+nifty_500: previous_close level and change. Use vix_provisional instead of vix if provisional.
+For a confirmed India-EU trade agreement announcement only, use india_eu_trade_deal,
+value=1, context=release, as_of=announcement timestamp, change_pct and previous_value=null.
+Do not use for talks, speculation or recycled news. Include Brent change_pct if verified.
+Do not mix release timestamps with quote timestamps or cash prices with futures prices.
+intelligence.sectors: up to ten distinct official sector index points from previous_session,
 context previous_close. Use exact recognised sector labels and actual index percentage returns.
 intelligence.events: supported code, verified source, observed_at and occurs_at for events on
 the report date. A past RBI decision belongs in repo_rate, not today's future-event list.
@@ -68,7 +73,7 @@ Cover four research areas in short, scannable blocks with bullets and restrained
   signed FII/DII flows and breadth. Separate timestamped GIFT level from premium vs spot.
 2 Global Market Pulse: US closes and fresh Asian readings including KOSPI. Separate currency
   and commodities, with quote times and precise units. Never substitute retail gold for spot.
-3 India Sector Watch: seek four leaders and four laggards, with actual signed returns.
+3 India Sector Watch: seek five leaders and five laggards, with actual signed returns.
 4 Key triggers and Market Outlook: prioritise confirmed events with IST times, opposing
   evidence and what to monitor at the open. No unsupported headlines or inferred causes.
   Supply prior India VIX; the server computes volatility zones. Do not invent targets.
@@ -76,6 +81,6 @@ Omit unsupported details. Aim for 1000-2500 characters. No companies, symbols, l
 End with #StockMarket #Nifty #MarketUpdate. Never repeat hashtags or add reply numbering.
 Retain all useful verified index levels, percentage changes, observation dates, sector returns and outlook evidence. Do not trim to 280 characters. Never fabricate.
 If four useful sections cannot be supported, return INSUFFICIENT_DATA and tweets=[].
-Set legacy tweet to the same text and character_count to its weighted length.
+Set legacy tweet to an empty string; character_count refers to tweets[0].text.
 Keep source URLs and timestamps in structured evidence, not the post. The server
 independently validates evidence and rebuilds the final detailed public text.

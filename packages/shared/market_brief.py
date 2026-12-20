@@ -26,6 +26,8 @@ SECTORS = {
     "Financial Services",
     "Oil & Gas",
     "Healthcare",
+    "Hospitals",
+    "Insurance",
     "Consumer Durables",
     "Infrastructure",
     "Capital Goods",
@@ -64,6 +66,9 @@ class Observation(Point):
         "dii",
         "vix",
         "bank_nifty",
+        "nifty_500",
+        "vix_provisional",
+        "india_eu_trade_deal",
         "advances",
         "declines",
         "gift_level",
@@ -87,7 +92,7 @@ class Event(BaseModel):
 class Intelligence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     observations: list[Observation] = Field(default_factory=list, max_length=24)
-    sectors: list[Point] = Field(default_factory=list, max_length=8)
+    sectors: list[Point] = Field(default_factory=list, max_length=10)
     events: list[Event] = Field(default_factory=list, max_length=6)
 
 
@@ -233,10 +238,8 @@ def render(data, now, sources):
                 why = "stale intraday data"
             elif point.change_pct is None or (key in ("nifty", "sensex") and point.value <= 0):
                 why = "missing index level or change"
-            elif key.endswith("sector") and (
-                abs(point.change_pct) < 1 or point.label not in SECTORS
-            ):
-                why = "immaterial or invalid sector"
+            elif key.endswith("sector") and (point.label not in SECTORS):
+                why = "invalid sector"
         elif key == "gift_nifty" and (
             point.context != "indication" or now - point.as_of > timedelta(minutes=60)
         ):

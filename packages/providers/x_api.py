@@ -26,8 +26,19 @@ async def request(method, path, **kwargs):
     except httpx.HTTPError as exc:
         raise XError("NETWORK_OUTCOME_UNKNOWN") from exc
     if not response.is_success:
+        code = f"X_HTTP_{response.status_code}"
+        if path == "/2/tweets" and response.status_code in (400, 403, 422):
+            # Classify known rejections without retaining response text or credentials.
+            detail = response.text.lower()
+            if any(
+                term in detail
+                for term in ("too long", "character limit", "maximum length", "280 characters")
+            ):
+                code = "X_POST_LENGTH_REJECTED"
+            elif "duplicate" in detail:
+                code = "X_DUPLICATE_REJECTED"
         raise XError(
-            f"X_HTTP_{response.status_code}",
+            code,
             response.status_code,
             response.headers.get("x-request-id", "")[:100],
         )

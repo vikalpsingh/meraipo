@@ -515,8 +515,46 @@ def test_premium_vix_and_flows(evidence):
     [text], _ = build(evidence, NOW)
     assert "Bank Nifty 64,000" in text
     assert "FII net selling" in text
-    assert "Upper: 25,236" in text and "Lower: 24,764" in text
+    assert "Upper 2: 25,236" in text and "Lower 2: 24,764" in text
     assert text.endswith("#StockMarket #Nifty #MarketUpdate")
     evidence["intelligence"]["observations"][0]["trading_date"] = "2026-12-04"
     [text], _ = build(evidence, NOW)
-    assert "volatility guide" not in text
+    assert "NIFTY EXPECTED MOVEMENT" not in text
+
+
+def test_premium_small_moves_trade_and_crude(evidence):
+    evidence["morning_format"] = "morning-premium-v1"
+    base = evidence["data"]["nifty"]
+    evidence["data"]["best_sector"].update(label="Hospitals", change_pct=0.38)
+    evidence["data"]["worst_sector"].update(label="IT", change_pct=-0.71)
+    evidence["intelligence"]["observations"] = [
+        {**base, "metric": "brent", "value": 87, "change_pct": 1},
+        {**base, "metric": "vix_provisional", "value": 14.58, "change_pct": None},
+        {
+            **base,
+            "metric": "india_eu_trade_deal",
+            "value": 1,
+            "context": "release",
+            "change_pct": None,
+        },
+    ]
+    [post], _ = build(evidence, NOW)
+    assert "TRADE AGREEMENT VS RISING CRUDE" in post
+    assert "Hospitals +0.38%" in post and "IT -0.71%" in post
+    assert "provisional" in post and "87.00 (+1.00%)" in post
+    evidence["intelligence"]["observations"][-1]["verified"] = False
+    assert "TRADE AGREEMENT" not in build(evidence, NOW)[0][0]
+
+
+async def test_x_length_rejection_is_classified_without_echo(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(
+        httpx.AsyncClient,
+        "request",
+        AsyncMock(
+            return_value=httpx.Response(403, json={"detail": "Post too long: private content"})
+        ),
+    )
+    with pytest.raises(x_api.XError, match="^X_POST_LENGTH_REJECTED$"):
+        await x_api.request("POST", "/2/tweets", json={"text": "offline"})

@@ -13,6 +13,14 @@ const ActionTarget = createContext<{ current: HTMLElement | null } | null>(null)
 
 export function adminMessage(value: string) {
   const messages: Record<string, string> = {
+    X_POST_LENGTH_REJECTED:
+      'X rejected the post length. Check long-post API access for the connected account before retrying. No thread was created.',
+    X_DUPLICATE_REJECTED: 'X detected duplicate content. Check @MeraIPO before any retry.',
+    X_HTTP_401: 'X authentication failed. Check the server credentials and reconnect @MeraIPO.',
+    X_HTTP_403: 'X denied this request. Check app write permissions and the connected account.',
+    X_HTTP_429: 'X rate limit reached. Wait for the provider limit to reset.',
+    AI_RESEARCH_TOKEN_LIMIT: 'OpenAI stopped before completing the report. Review the output token budget and request ID.',
+    MONTHLY_ATTEMPT_LIMIT: 'MeraIPO monthly attempt budget exhausted. Review usage and remaining attempts above.',
     X_TAB_PAUSED:
       'This publishing tab is paused. Resume it to generate scheduled posts or publish held drafts. Saved schedules and preferences are unchanged.',
     OPENAI_QUOTA_EXHAUSTED:

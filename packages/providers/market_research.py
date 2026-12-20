@@ -217,6 +217,8 @@ class Research(BaseModel):
 
 def validate_result(payload, now):
     if payload.get("status") != "completed":
+        if (payload.get("incomplete_details") or {}).get("reason") == "max_output_tokens":
+            raise XError("AI_RESEARCH_TOKEN_LIMIT")
         raise XError("AI_RESEARCH_INCOMPLETE")
     output = payload.get("output", [])
     sources = {
@@ -363,7 +365,7 @@ async def generate(now):
     body = {
         "model": c.openai_market_model,
         "store": False,
-        "max_output_tokens": 3000,
+        "max_output_tokens": 8192,
         "max_tool_calls": 3,
         "tools": [{"type": "web_search", "filters": {"allowed_domains": DOMAINS}}],
         "tool_choice": "required",

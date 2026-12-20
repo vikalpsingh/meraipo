@@ -64,6 +64,9 @@ LABELS = {
     "fii": "FII net ₹ Cr",
     "dii": "DII net ₹ Cr",
     "vix": "India VIX",
+    "vix_provisional": "India VIX (provisional)",
+    "nifty_500": "Nifty 500",
+    "india_eu_trade_deal": "India–EU trade agreement",
     "bank_nifty": "Bank Nifty",
     "advances": "Advances",
     "declines": "Declines",
@@ -113,7 +116,14 @@ def validated(evidence, now):
             age = timedelta(minutes=60)
         if p.metric in ("dow", "nasdaq", "sp500"):
             age = global_max_age(p.model_copy(update={"label": LABELS[p.metric]}), now)
-        if p.metric in {"vix", "bank_nifty", "advances", "declines"}:
+        if p.metric in {
+            "vix",
+            "vix_provisional",
+            "nifty_500",
+            "bank_nifty",
+            "advances",
+            "declines",
+        }:
             age = timedelta(hours=96)
         if p.metric == "repo_rate":
             age = timedelta(hours=96)
@@ -129,12 +139,25 @@ def validated(evidence, now):
             if p.as_of.tzinfo
             else False
         )
-        if p.metric in {"fii", "dii", "vix", "bank_nifty", "advances", "declines"}:
+        if p.metric in {
+            "fii",
+            "dii",
+            "vix",
+            "vix_provisional",
+            "nifty_500",
+            "bank_nifty",
+            "advances",
+            "declines",
+        }:
             okay = okay and str(p.trading_date) == core["previous_session"]
         if p.metric == "repo_rate":
             okay = okay and p.context == "release" and 0 <= p.value <= 100 and p.change_pct is None
-        if p.metric in {"vix", "bank_nifty"}:
+        if p.metric in {"vix", "vix_provisional", "nifty_500", "bank_nifty"}:
             okay = okay and p.context == "previous_close" and p.value > 0
+        if p.metric == "india_eu_trade_deal":
+            okay = okay and p.context == "release" and p.value == 1 and p.change_pct is None
+        if p.metric in {"advances", "declines"}:
+            okay = okay and p.value >= 0 and p.value == int(p.value)
         if p.previous_value is not None and p.change_pct is not None:
             okay = (
                 okay
@@ -195,24 +218,59 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
     cue = points.get("gift_premium")
     if cue:
         lead = f"GIFT vs spot: {cue.value:+,.0f} pts · {lead}"
-    blocks = [f"{BRAND} | {day:%d %b %Y}\n{lead}"]
+    crude = points.get("brent")
+    oil = crude.change_pct if crude else None
+    headline = []
+    if "india_eu_trade_deal" in points:
+        headline.append("India–EU trade agreement")
+    elif down or up:
+        headline.append(
+            "Global gains" if up > down else "Global weakness" if down > up else "Mixed global cues"
+        )
+    if oil:
+        headline.append("rising crude" if oil > 0 else "falling crude")
+    title = (
+        " vs ".join(headline)
+        if len(headline) == 2 and oil > 0 and ("india_eu_trade_deal" in points or up > down)
+        else " and ".join(headline)
+    )
+    blocks = [f"{BRAND.upper()} | {day:%d %b %Y}".upper()]
+    if title:
+        blocks.append("⚖️ " + title.upper())
+    blocks.append(
+        lead + (". Higher oil prices can raise India’s import costs." if oil and oil > 0 else "")
+    )
     prior = date.fromisoformat(core["previous_session"])
     india = [f"🇮🇳 India Market Update · {prior:%d %b} close"]
-    for key, name in (("nifty", "Nifty"), ("sensex", "Sensex"), ("bank_nifty", "Bank Nifty")):
-        p = points.get(key) if key == "bank_nifty" else Point.model_validate(core["data"][key])
+    for key, name in (
+        ("nifty", "Nifty"),
+        ("sensex", "Sensex"),
+        ("bank_nifty", "Bank Nifty"),
+        ("nifty_500", "Nifty 500"),
+    ):
+        p = (
+            points.get(key)
+            if key in {"bank_nifty", "nifty_500"}
+            else Point.model_validate(core["data"][key])
+        )
         if p:
             change = f" ({p.change_pct:+.2f}%)" if p.change_pct is not None else ""
-            india.append(f"• {name} {p.value:,.0f}{change}")
-    vix = points.get("vix")
+            india.append(f"{marker(p.change_pct)} {name} {p.value:,.0f}{change}")
+    vix = points.get("vix") or points.get("vix_provisional")
     if vix:
-        india.append(f"• India VIX {vix.value:.2f}")
+        india.append(f"• {LABELS[vix.metric]} {vix.value:.2f}")
     for key in ("fii", "dii"):
         if p := points.get(key):
             side = "buying" if p.value > 0 else "selling" if p.value < 0 else "flat"
             india.append(f"• {key.upper()} net {side}: ₹{abs(p.value):,.2f} Cr")
-    if "advances" in points and "declines" in points:
+    if (
+        "advances" in points
+        and "declines" in points
+        and points["advances"].label == points["declines"].label == "Nifty 500"
+        and points["advances"].value + points["declines"].value <= 500
+    ):
         india.append(
-            f"• Breadth: {points['advances'].value:,} advances / {points['declines'].value:,} declines"
+            f"• Nifty 500 breadth: {points['advances'].value:,} advances / {points['declines'].value:,} declines"
         )
     blocks.append("\n".join(india))
     for key in ("gift_level", "gift_premium"):
@@ -225,8 +283,12 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
             f"{marker(p.change_pct)} {line}" for p, line in zip(markets, quotes, strict=True)
         )
     )
+
+    def movement(p):
+        return f" ({p.change_pct:+.2f}%)" if p.change_pct is not None else ""
+
     macro = [
-        f"• {LABELS[k]}: {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b %H:%M} IST"
+        f"• {LABELS[k]}: {p.value:,.2f}{movement(p)} · {p.as_of.astimezone(IST):%d %b %H:%M} IST"
         for k in ("usd_inr", "brent", "gold_usd", "gold_inr", "us10y", "repo_rate")
         if (p := points.get(k))
     ]
@@ -239,20 +301,29 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
     ):
         if group:
             rotation.append(
-                label + ": " + " · ".join(f"{p.label} {p.change_pct:+.2f}%" for p in group[:4])
+                label + ":\n" + "\n".join(f"• {p.label} {p.change_pct:+.2f}%" for p in group[:5])
             )
     if len(rotation) > 1:
         blocks.append("\n".join(rotation))
-    if events:
+    triggers = []
+    if "india_eu_trade_deal" in points:
+        triggers.append("India–EU trade agreement announced")
+    if oil:
+        triggers.append(f"Brent {oil:+.2f}% · watch import costs")
+    weak = [p.label for p in sectors if p.change_pct < 0 and p.label in {"Bank", "PSU Bank", "IT"}]
+    if weak:
+        triggers.append("Watch for a recovery in " + " and ".join(weak))
+    if events or triggers:
         blocks.append(
             "⚡ Key market triggers\n"
             + "\n".join(
-                f"• {EVENTS[e.code]} · {e.occurs_at.astimezone(IST):%H:%M} IST" for e in events
+                [f"• {t}" for t in triggers]
+                + [f"• {EVENTS[e.code]} · {e.occurs_at.astimezone(IST):%H:%M} IST" for e in events]
             )
         )
     bias = "No clear opening signal."
     if cue and cue.value:
-        bias = "GIFT indicates a firmer open." if cue.value > 0 else "GIFT indicates a softer open."
+        bias = "GIFT trades above spot." if cue.value > 0 else "GIFT trades below spot."
         if (cue.value > 0 and down > up) or (cue.value < 0 and up > down):
             bias += (
                 " Most tracked global moves point the other way."
@@ -260,17 +331,17 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
                 else " Global cues are mixed."
             )
     blocks.append(
-        f"🎯 Market Outlook\n{bias} Watch whether {sectors[0].label} continues to outperform {sectors[-1].label} and whether market breadth confirms the opening move."
+        f"🎯 Market Outlook\n{bias} Watch whether {sectors[0].label} keeps its lead over {sectors[-1].label}. Look for breadth to confirm the opening move."
     )
     if vix:
         spot = Decimal(core["data"]["nifty"]["value"])
         move = spot * vix.value / 100 / Decimal(252).sqrt()
         inner, outer = move / 2, move * Decimal("0.61")
         blocks.append(
-            f"📐 Nifty volatility guide · ±{move:,.0f} points\n"
-            f"Upper: {spot + move:,.0f} · Inner zone: {spot + inner:,.0f}–{spot + outer:,.0f}\n"
+            f"📐 NIFTY EXPECTED MOVEMENT\nMethod: {LABELS[vix.metric]} only · ±{move:,.0f} points\nInitial expansion: {inner:,.0f}–{outer:,.0f} points\n"
+            f"Upper 2: {spot + move:,.0f}\nUpper 1: {spot + inner:,.0f}–{spot + outer:,.0f}\n"
             f"Previous close: {spot:,.0f}\n"
-            f"Lower: {spot - move:,.0f} · Inner zone: {spot - outer:,.0f}–{spot - inner:,.0f}\n"
+            f"Lower 1: {spot - outer:,.0f}–{spot - inner:,.0f}\nLower 2: {spot - move:,.0f}\n"
             "Estimate: close × (India VIX / 100) ÷ √252. Inner zones show 50–61% of the move. "
             "These are reference levels, not targets or a directional forecast."
         )
@@ -298,7 +369,10 @@ def build(evidence, now):
     premium = evidence.get("morning_format") == "morning-premium-v1"
     single = evidence.get("morning_format") == "morning-single-v1"
     v2 = premium or single or evidence.get("morning_format") == "morning-v2"
-    if premium and any(k in points for k in ("vix", "gift_premium", "gold_inr")):
+    if premium and any(
+        k in points
+        for k in ("vix", "vix_provisional", "india_eu_trade_deal", "gift_premium", "gold_inr")
+    ):
         count = 4
     if v2 and count != 4:
         failure = XError("MORNING_OUTLOOK_INSUFFICIENT_DATA")
@@ -359,7 +433,8 @@ def build(evidence, now):
     ]
     outlook = [f"{EVENTS[e.code]} · {e.occurs_at.astimezone(IST):%H:%M} IST" for e in events]
     outlook += [
-        f"{LABELS[p.metric]} {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b}" for p in extras
+        f"{LABELS[p.metric]} {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b}"
+        for p in extras
     ]
     if v2:
         outlook.append("Watch incoming data; direction is not assured.")
