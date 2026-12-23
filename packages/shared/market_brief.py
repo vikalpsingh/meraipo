@@ -50,6 +50,10 @@ class Point(BaseModel):
 
 
 class Observation(Point):
+    label: str = Field(
+        max_length=128,
+        description="Short metric name, at most 128 characters. Put notes in data_warnings.",
+    )
     metric: Literal[
         "dow",
         "nasdaq",

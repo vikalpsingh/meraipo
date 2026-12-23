@@ -92,6 +92,7 @@ export function XControlCenter({ csrf }: { csrf: string }) {
       evidence: Record<string, unknown>;
     }[];
   } | null>(null);
+  const [share, setShare] = useState<{ status: string; text?: string } | null>(null);
   const [data, setData] = useState<Overview | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -127,6 +128,10 @@ export function XControlCenter({ csrf }: { csrf: string }) {
       const result = await r.json();
       if (result.openai_diagnostics) setOpenaiDiagnostics(result.openai_diagnostics);
       if (!r.ok) throw new Error(result.error?.message || result.detail || 'X action failed.');
+      if (result.share_preview) {
+        setShare(result.share_preview);
+        return result;
+      }
       if (result.review) setReview(result.review);
       if (result.test_id) setContentTestId(result.test_id);
       if (result.openai_test) {
@@ -586,9 +591,43 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 <h3>MeraIPO Morning Market Brief</h3>
                 <p>
                   Research starts 10 minutes before the scheduled publishing time; validation starts
-                  5 minutes before. Default: 08:20 → 08:25 → 08:30 IST. Trading days only. One long X post with opening cues, global markets, sector moves,
-                  events and a Nifty range when the previous India VIX close is verified.
+                  5 minutes before. Default: 08:20 → 08:25 → 08:30 IST. Trading days only. One long
+                  X post with opening cues, global markets, sector moves, events and a Nifty range
+                  when the previous India VIX close is verified.
                 </p>
+                <h4>Shared Premium post · review only</h4>
+                <p>
+                  If no matching section is found at research time, the job checks once more from
+                  08:35 IST during its active window. This never replaces the scheduled brief or
+                  sends a post.
+                </p>
+                <button type="button" disabled={busy} onClick={() => void action('market-share')}>
+                  Check today’s shared post
+                </button>
+                {share?.text && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(share.text!);
+                        setShare({ ...share, status: 'Copied for review. Nothing was published.' });
+                      } catch {
+                        setShare({ ...share, status: 'Select the preview text to copy it.' });
+                      }
+                    }}
+                  >
+                    Copy shared post
+                  </button>
+                )}
+                {share && <p role="status">{share.status}</p>}
+                {share?.text && (
+                  <textarea
+                    readOnly
+                    aria-label="Shared Premium post"
+                    rows={12}
+                    value={share.text}
+                  />
+                )}
                 <h3>Test OpenAI connection and GPT response</h3>
                 <p>
                   Generate a short integration-test message using the server API. This is a small
@@ -847,10 +886,12 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                             </a>
                           )}
                           <p style={{ whiteSpace: 'pre-wrap' }}>
-                            {p.content ||
-                              (p.kind.endsWith('SCAN')
-                                ? 'Research report only — review the company rows and evidence.'
-                                : 'No qualifying publishable content')}
+                            {p.content === 'SKIP_POST'
+                              ? 'No verified draft generated'
+                              : p.content ||
+                                (p.kind.endsWith('SCAN')
+                                  ? 'Research report only — review the company rows and evidence.'
+                                  : 'No qualifying publishable content')}
                           </p>
                           {Array.isArray(p.evidence.thread_parts) && !p.evidence.thread_parent && (
                             <details open={p.status === 'DRAFT'}>
@@ -880,10 +921,38 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                           )}
                           {p.kind.startsWith('MARKET_') && (
                             <div aria-label="Market tweet validation">
+                              {typeof p.evidence.reason === 'string' && (
+                                <p>
+                                  <strong>
+                                    {String(
+                                      p.evidence.validation_field ||
+                                        p.evidence.publication_status ||
+                                        'Research',
+                                    )}
+                                    :
+                                  </strong>{' '}
+                                  {p.evidence.reason}
+                                </p>
+                              )}
+                              {p.evidence.share_preview != null && (
+                                <details>
+                                  <summary>Shared post · review only</summary>
+                                  <p style={{ whiteSpace: 'pre-wrap' }}>
+                                    {String(
+                                      (p.evidence.share_preview as { text?: string }).text ||
+                                        (p.evidence.share_preview as { status: string }).status,
+                                    )}
+                                  </p>
+                                </details>
+                              )}
                               <p>
-                                {String(p.evidence.session || 'Legacy format')} ·{' '}
-                                {String(p.evidence.character_count ?? '—')}/280 weighted characters
-                                · {String(p.evidence.validation_status || 'Review required')}
+                                {String(
+                                  p.evidence.session || p.evidence.publication_status || 'Research',
+                                )}{' '}
+                                · {String(p.evidence.character_count ?? '—')}/
+                                {p.evidence.morning_format === 'morning-premium-v1' ? 25000 : 280}{' '}
+                                weighted characters ·{' '}
+                                {String(p.evidence.validation_status || 'Review required')}
                               </p>
                               <p>
                                 Model: {String(p.evidence.model || '—')} · Generated:{' '}

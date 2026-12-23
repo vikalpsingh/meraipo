@@ -57,10 +57,13 @@ intelligence.events: supported code, verified source, observed_at and occurs_at 
 the report date. A past RBI decision belongs in repo_rate, not today's future-event list.
 
 PUBLICATION STATUS
-READY requires enough verified observations for all four meaningful sections of one post. If Indian core data,
-global data, sector data or outlook evidence is missing, return INSUFFICIENT_DATA with tweets=[].
+Only verified previous-session Nifty 50 AND Sensex closes and changes are mandatory.
+Missing mandatory data: INSUFFICIENT_DATA with tweets=[]. Conflicting mandatory data:
+VALIDATION_FAILED with tweets=[] and the affected point null. Omit missing or conflicting
+optional figures entirely. Return READY with a concise India-only brief if necessary.
+Observation labels are at most 128 characters. Keep commentary out of labels.
 Retain any valid observations and explain missing fields in data_warnings. Never pad the report.
-Use VALIDATION_FAILED with tweets=[] when figures conflict. Use the schema's market_bias enum:
+Use the schema's market_bias enum:
 POSITIVE, CAUTIOUS_POSITIVE, NEUTRAL, CAUTIOUS_NEGATIVE or NEGATIVE. Positive prior-session index
 returns alone do not establish a positive opening; assess current global/GIFT cues separately.
 
@@ -80,7 +83,7 @@ Cover four research areas in short, scannable blocks with bullets and restrained
 Omit unsupported details. Aim for 1000-2500 characters. No companies, symbols, links or advice.
 End with #StockMarket #Nifty #MarketUpdate. Never repeat hashtags or add reply numbering.
 Retain all useful verified index levels, percentage changes, observation dates, sector returns and outlook evidence. Do not trim to 280 characters. Never fabricate.
-If four useful sections cannot be supported, return INSUFFICIENT_DATA and tweets=[].
+Never pad missing sections. A verified Indian close summary alone is sufficient.
 Set legacy tweet to an empty string; character_count refers to tweets[0].text.
 Keep source URLs and timestamps in structured evidence, not the post. The server
 independently validates evidence and rebuilds the final detailed public text.

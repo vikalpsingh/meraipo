@@ -1,6 +1,6 @@
 """Versioned morning briefing: structured observations, deterministic public copy."""
 
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -106,7 +106,13 @@ def validated(evidence, now):
     intelligence = Intelligence.model_validate(evidence.get("intelligence") or {})
     sources = set(evidence.get("sources", []))
     valid, warnings = {}, []
+    seen = set()
     for p in intelligence.observations:
+        if p.metric in seen:
+            valid.pop(p.metric, None)
+            warnings.append(p.metric + ": duplicate observations omitted")
+            continue
+        seen.add(p.metric)
         age = (
             timedelta(hours=96 if now.astimezone(IST).weekday() == 0 else 48)
             if p.metric in {"dow", "nasdaq", "sp500", "fii", "dii"}
@@ -178,7 +184,16 @@ def validated(evidence, now):
             and str(p.trading_date) == core["previous_session"]
             and p.context == "previous_close"
             and p.as_of.astimezone(IST).date() == p.trading_date
-            and p.as_of.astimezone(IST).hour >= 15
+            and p.as_of.astimezone(IST).time() >= time(15, 30)
+            and (
+                p.previous_value is None
+                or (
+                    p.previous_value > 0
+                    and p.change_pct is not None
+                    and abs((p.value / p.previous_value - 1) * 100 - p.change_pct)
+                    <= Decimal("0.05")
+                )
+            )
             and p.label in SECTORS
             and p.change_pct is not None
         ):
@@ -186,8 +201,16 @@ def validated(evidence, now):
     for key in ("best_sector", "worst_sector"):
         if key in core["data"]:
             sectors.append(Point.model_validate(core["data"][key]))
+    conflicts = {
+        p.label
+        for p in sectors
+        for q in sectors
+        if p.label == q.label and (p.value, p.change_pct) != (q.value, q.change_pct)
+    }
     sectors = sorted(
-        {p.label: p for p in sectors}.values(), key=lambda p: p.change_pct, reverse=True
+        {p.label: p for p in sectors if p.label not in conflicts}.values(),
+        key=lambda p: p.change_pct,
+        reverse=True,
     )
     events = [
         e
@@ -211,13 +234,11 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
     up = sum(c > 0 for c in changes)
     down = sum(c < 0 for c in changes)
     lead = (
-        f"Global indices: {up} up, {down} down, {len(changes) - up - down} flat"
-        if changes
-        else "Global levels"
+        f"Global indices: {up} up, {down} down, {len(changes) - up - down} flat" if changes else ""
     )
     cue = points.get("gift_premium")
     if cue:
-        lead = f"GIFT vs spot: {cue.value:+,.0f} pts · {lead}"
+        lead = f"GIFT vs spot: {cue.value:+,.0f} pts" + (f" · {lead}" if lead else "")
     crude = points.get("brent")
     oil = crude.change_pct if crude else None
     headline = []
@@ -237,9 +258,11 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
     blocks = [f"{BRAND.upper()} | {day:%d %b %Y}".upper()]
     if title:
         blocks.append("⚖️ " + title.upper())
-    blocks.append(
-        lead + (". Higher oil prices can raise India’s import costs." if oil and oil > 0 else "")
-    )
+    if changes or cue:
+        blocks.append(
+            lead
+            + (". Higher oil prices can raise India’s import costs." if oil and oil > 0 else "")
+        )
     prior = date.fromisoformat(core["previous_session"])
     india = [f"🇮🇳 India Market Update · {prior:%d %b} close"]
     for key, name in (
@@ -277,12 +300,13 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
         if p := points.get(key):
             value = f"{p.value:,.0f}" if key == "gift_level" else f"{p.value:+,.0f} pts vs spot"
             blocks.append(f"GIFT Nifty {value} · {p.as_of.astimezone(IST):%H:%M} IST")
-    blocks.append(
-        "🌍 Global Market Pulse\n"
-        + "\n".join(
-            f"{marker(p.change_pct)} {line}" for p, line in zip(markets, quotes, strict=True)
+    if markets:
+        blocks.append(
+            "🌍 Global Market Pulse\n"
+            + "\n".join(
+                f"{marker(p.change_pct)} {line}" for p, line in zip(markets, quotes, strict=True)
+            )
         )
-    )
 
     def movement(p):
         return f" ({p.change_pct:+.2f}%)" if p.change_pct is not None else ""
@@ -294,7 +318,7 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
     ]
     if macro:
         blocks.append("💰 Currency, commodities & rates\n" + "\n".join(macro))
-    rotation = ["📊 India Sector Watch · previous session"]
+    rotation = ["📊 India Sector Watch · selected previous-session moves"]
     for label, group in (
         ("🟢 Leaders", [p for p in sectors if p.change_pct > 0]),
         ("🔴 Laggards", [p for p in reversed(sectors) if p.change_pct < 0]),
@@ -330,9 +354,8 @@ def premium_post(core, points, markets, quotes, sectors, events, day):
                 if max(up, down) * 2 > len(changes)
                 else " Global cues are mixed."
             )
-    blocks.append(
-        f"🎯 Market Outlook\n{bias} Watch whether {sectors[0].label} keeps its lead over {sectors[-1].label}. Look for breadth to confirm the opening move."
-    )
+    if cue or changes:
+        blocks.append(f"🎯 Market Outlook\n{bias} Look for breadth to confirm the opening move.")
     if vix:
         spot = Decimal(core["data"]["nifty"]["value"])
         move = spot * vix.value / 100 / Decimal(252).sqrt()
@@ -356,9 +379,15 @@ def build(evidence, now):
     globals_ = [
         points[k] for k in ("dow", "nasdaq", "sp500", "nikkei", "hang_seng", "kospi") if k in points
     ]
-    if not globals_ and core["data"].get("global_cue"):
+    if (
+        not globals_
+        and not any("duplicate observations" in w for w in warnings)
+        and core["data"].get("global_cue")
+    ):
         globals_ = [Point.model_validate(core["data"]["global_cue"])]
-    if not globals_ or len(sectors) < 2:
+    if evidence.get("morning_format") != "morning-premium-v1" and (
+        not globals_ or len(sectors) < 2
+    ):
         raise XError("MORNING_GLOBAL_OR_SECTORS_MISSING")
     extras = [
         points[k]
@@ -374,7 +403,7 @@ def build(evidence, now):
         for k in ("vix", "vix_provisional", "india_eu_trade_deal", "gift_premium", "gold_inr")
     ):
         count = 4
-    if v2 and count != 4:
+    if v2 and not premium and count != 4:
         failure = XError("MORNING_OUTLOOK_INSUFFICIENT_DATA")
         failure.review = {
             "publication_status": "INSUFFICIENT_DATA",
@@ -405,7 +434,7 @@ def build(evidence, now):
             if cue.value < 0
             else bias
         )
-    elif globals_[0].change_pct is not None:
+    elif globals_ and globals_[0].change_pct is not None:
         bias = (
             "Global cues positive; open uncertain."
             if globals_[0].change_pct > 0
@@ -433,8 +462,7 @@ def build(evidence, now):
     ]
     outlook = [f"{EVENTS[e.code]} · {e.occurs_at.astimezone(IST):%H:%M} IST" for e in events]
     outlook += [
-        f"{LABELS[p.metric]} {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b}"
-        for p in extras
+        f"{LABELS[p.metric]} {p.value:,.2f} · {p.as_of.astimezone(IST):%d %b}" for p in extras
     ]
     if v2:
         outlook.append("Watch incoming data; direction is not assured.")

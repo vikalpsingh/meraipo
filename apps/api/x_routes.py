@@ -108,6 +108,13 @@ async def overview(auth=Depends(admin), db=Depends(get_session)):
     }
 
 
+@router.post("/market-share")
+async def market_share(auth=Depends(admin)):
+    from packages.providers.market_share import preview
+
+    return {"share_preview": await preview(m.now().astimezone(service.IST).date())}
+
+
 @router.post("/connect")
 async def connect(auth=Depends(admin), db=Depends(get_session)):
     c = configured()
@@ -536,9 +543,16 @@ async def regenerate_market(post_id: str, auth=Depends(admin), db=Depends(get_se
             raise HTTPException(
                 409, "Generate today's draft; historical drafts cannot be repurposed."
             )
-        if row.evidence.get("formatter_version") != 2:
+        if row.evidence.get("publication_status") == "INSUFFICIENT_DATA":
+            from packages.providers.market_research import indian_close_from_saved
+
+            text, evidence = indian_close_from_saved(row.evidence, m.now())
+            if text == "SKIP_POST":
+                raise HTTPException(409, evidence["reason"])
+        elif row.evidence.get("formatter_version") == 2:
+            text, evidence = rerender(row.evidence, m.now())
+        else:
             raise HTTPException(409, "Generate a new structured market draft first.")
-        text, evidence = rerender(row.evidence, m.now())
         try:
             await service.assign_content(
                 db,

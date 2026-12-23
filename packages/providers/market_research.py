@@ -215,6 +215,57 @@ class Research(BaseModel):
     reason: str = Field(max_length=500)
 
 
+def rejection(field, reason):
+    error = XError("AI_RESEARCH_INVALID")
+    error.review = {"validation_field": field, "reason": reason}
+    return error
+
+
+def indian_close_from_saved(evidence, now):
+    from packages.shared.market_brief import Inputs
+
+    raw = evidence.get("data", {})
+    data = Inputs(
+        **{key: raw.get(key) if key in ("nifty", "sensex") else None for key in Inputs.model_fields}
+    )
+    return indian_close(data, now, set(evidence.get("sources", [])))
+
+
+def indian_close(inputs, now, sources):
+    """Rebuild only from validated benchmarks, never from rejected model prose."""
+    from packages.shared.market_brief import Inputs, render
+
+    data = Inputs(
+        **{
+            key: getattr(inputs, key) if key in ("nifty", "sensex") else None
+            for key in Inputs.model_fields
+        }
+    )
+    text, evidence = render(data, now, sources)
+    missing = [key for key in ("nifty", "sensex") if key not in evidence.get("data", {})]
+    if missing or evidence.get("session") != "PRE_MARKET":
+        return "SKIP_POST", {
+            **evidence,
+            "facts": [],
+            "publication_status": "INSUFFICIENT_DATA",
+            "tweets": [],
+            "validation_field": ", ".join("data." + k for k in missing) or "session",
+            "reason": "; ".join(evidence.get("data_warnings", []))
+            or "Both verified previous-session closes are required before market open.",
+        }
+    return text, {
+        **evidence,
+        "morning_format": PROMPT_VERSION,
+        "prompt_version": PROMPT_VERSION,
+        "brief_scope": "INDIA_CLOSE_ONLY",
+        "publication_status": "READY",
+        "provider_status": "INSUFFICIENT_DATA",
+        "reason": "Optional evidence incomplete. Only verified Indian closes retained.",
+        "intelligence": {},
+        "review_required": True,
+    }
+
+
 def validate_result(payload, now):
     if payload.get("status") != "completed":
         if (payload.get("incomplete_details") or {}).get("reason") == "max_output_tokens":
@@ -245,7 +296,9 @@ def validate_result(payload, now):
                     raise XError("AI_REPORT_DATE_MISMATCH")
                 if brief.publication_status != "READY":
                     if brief.tweets:
-                        raise XError("AI_RESEARCH_INVALID")
+                        raise rejection("tweets", "Non-ready responses must not contain a draft.")
+                    if brief.publication_status == "INSUFFICIENT_DATA":
+                        return indian_close(brief.data, now, sources)
                     return "SKIP_POST", {
                         "publication_status": brief.publication_status,
                         "reason": "; ".join(brief.data_warnings) or brief.publication_status,
@@ -278,8 +331,18 @@ def validate_result(payload, now):
                     )
                     or (not single and "meraipo" in brief.tweets[3].text.casefold())
                 ):
-                    raise XError("AI_RESEARCH_INVALID")
+                    raise rejection(
+                        "tweets", "Invalid sequence, category, length, link or branding."
+                    )
+                if single and (not brief.data.nifty or not brief.data.sensex):
+                    return indian_close(brief.data, now, sources)
             text, evidence = render(brief.data, now, sources)
+            if (
+                brief.publication_status == "READY"
+                and single
+                and not {"nifty", "sensex"} <= evidence.get("data", {}).keys()
+            ):
+                return indian_close(brief.data, now, sources)
             return text, {
                 **evidence,
                 "intelligence": brief.intelligence.model_dump(mode="json")
@@ -295,8 +358,14 @@ def validate_result(payload, now):
                 "usage": payload.get("usage", {}),
                 "review_required": True,
             }
-    except (ValidationError, ValueError, TypeError) as exc:
-        raise XError("AI_RESEARCH_INVALID") from exc
+    except ValidationError as exc:
+        issue = exc.errors(include_input=False, include_url=False)[0]
+        path = ".".join(map(str, issue["loc"]))
+        if issue["type"] == "extra_forbidden":
+            path = "response"
+        raise rejection(path, safe_text(issue["msg"], 200)) from exc
+    except (ValueError, TypeError) as exc:
+        raise rejection("response", "Invalid JSON or response structure.") from exc
     try:
         research = Research.model_validate_json(
             "".join(p.get("text", "") for p in parts if p.get("type") == "output_text")
@@ -408,7 +477,13 @@ async def generate(now):
             evidence = {**evidence, "morning_format": PROMPT_VERSION}
         return text, {**evidence, "openai_response": diagnostics}
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
-        raise XError("OPENAI_REQUEST_UNCERTAIN_NO_AUTO_RETRY") from exc
+        failure = XError("OPENAI_REQUEST_UNCERTAIN_NO_AUTO_RETRY")
+        failure.review = {
+            "validation_field": "OpenAI transport",
+            "reason": f"{type(exc).__name__}: completion unknown. No automatic retry; check provider usage before retrying.",
+        }
+        logger.warning("market_research_uncertain type=%s", type(exc).__name__)
+        raise failure from exc
 
 
 async def connection_test():

@@ -212,6 +212,8 @@ async def generate_market_brief(db, now):
     try:
         return await market_research.generate(now)
     except x_api.XError as failure:
+        if failure.code == "OPENAI_REQUEST_UNCERTAIN_NO_AUTO_RETRY":
+            raise
         saved = (
             await db.scalars(
                 select(m.XPost)
@@ -312,6 +314,23 @@ async def generate_scheduled(db, kind, manual=False):
     for ipo_id in ids:
         key = f"{kind}:{local.date()}:{ipo_id or 'market'}"
         row = await db.scalar(select(m.XPost).where(m.XPost.dedupe_key == key))
+        if (
+            row
+            and market_stage
+            and minute >= 8 * 60 + 35
+            and row.evidence.get("share_preview")
+            and not row.evidence["share_preview"].get("text")
+            and not row.evidence.get("share_rechecked_at")
+        ):
+            # One editorial recheck in the existing catch-up window. Never queue a second post.
+            from packages.providers.market_share import preview
+
+            row.evidence = {
+                **row.evidence,
+                "share_preview": await preview(local.date()),
+                "share_rechecked_at": local.isoformat(),
+            }
+            await db.commit()
         if row and row.evidence.get("manual_verification"):
             continue  # Explicitly reviewed IPO drafts require manual Approve and Publish now.
         if row and market_stage and row.status == "RESEARCHED":
@@ -388,10 +407,17 @@ async def generate_scheduled(db, kind, manual=False):
         await db.commit()  # Reserve before any paid request; interrupted work is not retried.
         try:
             if kind == "MARKET_DAILY":
+                from packages.providers.market_share import preview
                 from packages.shared.market_config import market_settings_context
 
-                async with market_settings_context(db):
-                    text, evidence = await research_with_regeneration(db, row, now)
+                share = await preview(local.date())
+                try:
+                    async with market_settings_context(db):
+                        text, evidence = await research_with_regeneration(db, row, now)
+                except x_api.XError as exc:
+                    exc.review = {**getattr(exc, "review", {}), "share_preview": share}
+                    raise
+                evidence = {**evidence, "share_preview": share}
                 if market_stage:
                     evidence = {
                         **evidence,
