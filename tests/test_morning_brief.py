@@ -97,14 +97,15 @@ async def test_three_scheduler_stages_and_one_research_request(db, evidence, mon
     await db.commit()
     research = AsyncMock(return_value=("initial", evidence))
     monkeypatch.setattr(service, "generate_market_brief", research)
+    monkeypatch.setattr(m, "now", lambda: NOW + timedelta(minutes=5))
     first = (await service.generate_scheduled(db, "MARKET_DAILY"))[0]
     assert first.status == "RESEARCHED"
     assert not await service.generate_scheduled(db, "MARKET_DAILY")
-    monkeypatch.setattr(m, "now", lambda: NOW + timedelta(minutes=5))
-    assert (await service.generate_scheduled(db, "MARKET_DAILY"))[0].status == "DRAFT"
-    assert len(first.evidence["thread_parts"]) == 4
-    assert not await service.generate_scheduled(db, "MARKET_DAILY")
     monkeypatch.setattr(m, "now", lambda: NOW + timedelta(minutes=10))
+    assert (await service.generate_scheduled(db, "MARKET_DAILY"))[0].status == "DRAFT"
+    assert len(first.evidence["thread_parts"]) == 1
+    assert not await service.generate_scheduled(db, "MARKET_DAILY")
+    monkeypatch.setattr(m, "now", lambda: NOW + timedelta(minutes=15))
     assert (await service.generate_scheduled(db, "MARKET_DAILY"))[0].status == "QUEUED"
     assert not await service.generate_scheduled(db, "MARKET_DAILY")
     research.assert_awaited_once()

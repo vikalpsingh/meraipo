@@ -136,5 +136,70 @@ async def test_0835_share_recheck_never_requeues(response, monkeypatch):
     db.scalar.return_value = row
     for _ in range(2):
         assert not await service.generate_scheduled(db, "MARKET_DAILY")
-    fetch.assert_awaited_once()
+    fetch.assert_not_awaited()
     assert row.status == "PUBLISHED" and row.attempts == 1
+
+
+@pytest.mark.parametrize("case", ["verified", "stale", "conflict", "missing"])
+async def test_0835_one_daily_post(response, monkeypatch, case):
+    from types import SimpleNamespace
+
+    from packages.providers import market_share, x_api
+    from packages.shared import x_publishing as service
+
+    now, (_, evidence) = response(23)
+    now = now.replace(minute=34)
+    monkeypatch.setattr(service.m, "now", lambda: now)
+    account = SimpleNamespace(
+        tokens="offline",
+        user_id="123",
+        auto_publish=True,
+        schedules={"MARKET_DAILY": {"time": "08:30", "enabled": True, "auto_publish": True}},
+    )
+    assert service.schedules(account)["MARKET_DAILY"]["time"] == "08:35"
+    monkeypatch.setattr(service, "account", AsyncMock(return_value=account))
+    monkeypatch.setattr(service, "load_market_settings", AsyncMock(return_value=settings()))
+    monkeypatch.setattr(settings(), "x_enabled", True)
+    monkeypatch.setattr(
+        service, "monthly_usage", AsyncMock(return_value={"usage": {"remaining": 5}})
+    )
+    monkeypatch.setattr(x_api, "identity", AsyncMock(return_value={"id": "123"}))
+    monkeypatch.setattr(x_api, "access_token", AsyncMock(return_value="offline"))
+    send = AsyncMock(return_value={"data": {"id": "456"}})
+    monkeypatch.setattr(x_api, "request", send)
+    [canonical], _ = build(evidence, now)
+    candidate = canonical.replace("Nifty ", "Nifty: ", 1)
+    if case == "stale":
+        candidate = candidate.replace("23 DEC", "22 DEC")
+    if case == "conflict":
+        candidate += "\\nGuaranteed gains"
+    fetch = AsyncMock(return_value={} if case == "missing" else {"text": candidate})
+    monkeypatch.setattr(market_share, "preview", fetch)
+    row = SimpleNamespace(
+        id="daily",
+        kind="MARKET_DAILY",
+        trading_date=now.date(),
+        status="DRAFT",
+        attempts=0,
+        content=canonical,
+        evidence=evidence,
+        approved_at=None,
+        image_png=None,
+    )
+    db = AsyncMock()
+    db.scalar.side_effect = [row, row, None, row, row]
+    db.get.return_value = row
+    assert not await service.generate_scheduled(db, "MARKET_DAILY")
+    fetch.assert_not_awaited()
+    now = now.replace(minute=35)
+    assert (await service.generate_scheduled(db, "MARKET_DAILY"))[0].status == "QUEUED"
+    assert not await service.generate_scheduled(db, "MARKET_DAILY")
+    await service.publish(db, row.id)
+    assert row.status == "PUBLISHED"
+    assert not await service.generate_scheduled(db, "MARKET_DAILY")
+    fetch.assert_awaited_once()
+    send.assert_awaited_once()
+    assert send.await_args.kwargs["json"] == {
+        "text": candidate if case == "verified" else canonical
+    }
+    db.add.assert_not_called()

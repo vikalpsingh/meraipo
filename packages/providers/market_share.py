@@ -1,4 +1,4 @@
-"""Read-only editorial reference; never a source of verified market figures."""
+"""Shared editorial copy must be corroborated by the verified daily brief."""
 
 import asyncio
 import re
@@ -52,7 +52,10 @@ def extract(html, day):
             continue
         text = "\n".join(lines[1:])
         if 100 <= len(text) <= 25000 and "Nifty" in text and "Sensex" in text:
-            return {"status": "Review only: check all figures before use.", "text": text}
+            return {
+                "status": "Dated section found. Publication requires matching verified figures.",
+                "text": text,
+            }
     return {
         "status": "No matching dated Premium section found. The share may be stale or require rendering."
     }
@@ -78,3 +81,35 @@ async def preview(day):
                 return extract(body.decode("utf-8", "replace"), day)
     except (TimeoutError, httpx.HTTPError, ValueError):
         return {"status": "Public share unavailable. Research continues independently."}
+
+
+def matches_verified(candidate, canonical):
+    """Allow editorial formatting, never extra claims or changed signs."""
+    from packages.shared.x_publishing import weighted_length
+
+    if not candidate or weighted_length(candidate) > 25000:
+        return False
+
+    def lines(text):
+        for line in text.splitlines():
+            line = line.strip().replace("−", "-")
+            line = re.sub(r"^[•📊]\s*", "", line)
+            line = re.sub(r"(?<=\D):(?=\s)", "", line)
+            line = re.sub(r"\s+", " ", line).casefold()
+            if line:
+                yield line
+
+    actual, expected = list(lines(candidate)), list(lines(canonical))
+    if not actual or actual[0] != expected[0]:
+        return False
+    # Keep context intact. A shorter post may omit complete optional blocks, never
+    # a date, a caveat or a line inside the Indian benchmark section.
+    cursor = 0
+    included_india = False
+    for block in canonical.split("\n\n"):
+        group = list(lines(block))
+        if group and actual[cursor : cursor + len(group)] == group:
+            cursor += len(group)
+            if "India Market Update" in block:
+                included_india = True
+    return included_india and cursor == len(actual)

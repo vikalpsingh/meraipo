@@ -291,6 +291,7 @@ async def save_schedule(data: ScheduleInput, auth=Depends(admin), db=Depends(get
         value = service.schedules(a)
         value[data.kind] = {**value[data.kind], "enabled": data.enabled, "time": data.time}
         if data.kind == "MARKET_DAILY":
+            value[data.kind]["schedule_version"] = 2
             for key in ("research_time", "validation_time"):
                 if key in data.model_fields_set:
                     if getattr(data, key) is None:

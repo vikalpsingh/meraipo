@@ -591,15 +591,15 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                 <h3>MeraIPO Morning Market Brief</h3>
                 <p>
                   Research starts 10 minutes before the scheduled publishing time; validation starts
-                  5 minutes before. Default: 08:20 → 08:25 → 08:30 IST. Trading days only. One long
+                  5 minutes before. Default: 08:25 → 08:30 → 08:35 IST. Trading days only. One long
                   X post with opening cues, global markets, sector moves, events and a Nifty range
                   when the previous India VIX close is verified.
                 </p>
-                <h4>Shared Premium post · review only</h4>
+                <h4>Shared Premium post · first choice</h4>
                 <p>
-                  If no matching section is found at research time, the job checks once more from
-                  08:35 IST during its active window. This never replaces the scheduled brief or
-                  sends a post.
+                  At publication time, the job checks today’s shared post against the verified
+                  brief. If it is missing, outdated or differs in substance, the verified OpenAI
+                  brief is used. Only one post is queued. The preview button never publishes.
                 </p>
                 <button type="button" disabled={busy} onClick={() => void action('market-share')}>
                   Check today’s shared post
@@ -933,6 +933,9 @@ export function XControlCenter({ csrf }: { csrf: string }) {
                                   </strong>{' '}
                                   {p.evidence.reason}
                                 </p>
+                              )}
+                              {typeof p.evidence.market_source === 'string' && (
+                                <p>Selected source: {p.evidence.market_source}</p>
                               )}
                               {p.evidence.share_preview != null && (
                                 <details>

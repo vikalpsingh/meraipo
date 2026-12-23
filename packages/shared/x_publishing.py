@@ -22,7 +22,7 @@ from packages.shared.market_config import load_market_settings
 IST = ZoneInfo("Asia/Kolkata")
 
 DEFAULT_SCHEDULES = {
-    "MARKET_DAILY": {"enabled": False, "time": "08:30", "auto_publish": False},
+    "MARKET_DAILY": {"enabled": False, "time": "08:35", "auto_publish": False},
     "IPO_OPENING": {"enabled": False, "time": "09:00", "auto_publish": True},
     "IPO_CLOSING": {"enabled": False, "time": "09:15", "auto_publish": True},
     "RESULTS_DAILY": {"enabled": False, "time": "18:30", "auto_publish": False},
@@ -54,10 +54,16 @@ async def monthly_usage(db, a, day):
 
 
 def schedules(a):
-    return {
+    result = {
         k: {"paused": False, **v, **(a.schedules or {}).get(k, {})}
         for k, v in DEFAULT_SCHEDULES.items()
     }
+
+    market = result["MARKET_DAILY"]
+    # Upgrade the previous saved default, but respect a subsequent deliberate edit.
+    if market["time"] == "08:30" and not market.get("schedule_version"):
+        market["time"] = "08:35"
+    return result
 
 
 TAB_KINDS = {
@@ -314,23 +320,6 @@ async def generate_scheduled(db, kind, manual=False):
     for ipo_id in ids:
         key = f"{kind}:{local.date()}:{ipo_id or 'market'}"
         row = await db.scalar(select(m.XPost).where(m.XPost.dedupe_key == key))
-        if (
-            row
-            and market_stage
-            and minute >= 8 * 60 + 35
-            and row.evidence.get("share_preview")
-            and not row.evidence["share_preview"].get("text")
-            and not row.evidence.get("share_rechecked_at")
-        ):
-            # One editorial recheck in the existing catch-up window. Never queue a second post.
-            from packages.providers.market_share import preview
-
-            row.evidence = {
-                **row.evidence,
-                "share_preview": await preview(local.date()),
-                "share_rechecked_at": local.isoformat(),
-            }
-            await db.commit()
         if row and row.evidence.get("manual_verification"):
             continue  # Explicitly reviewed IPO drafts require manual Approve and Publish now.
         if row and market_stage and row.status == "RESEARCHED":
@@ -356,6 +345,26 @@ async def generate_scheduled(db, kind, manual=False):
         ):
             # Reuse and revalidate saved research; never make a second paid request.
             try:
+                if row.evidence.get(
+                    "morning_format"
+                ) == "morning-premium-v1" and not row.evidence.get("thread_edited"):
+                    from packages.providers.market_share import preview
+
+                    # Decide once, on the existing daily ledger row, immediately before queueing.
+                    share = await preview(local.date())
+                    await assign_content(
+                        db,
+                        row,
+                        row.content,
+                        {
+                            **row.evidence,
+                            "share_preview": share,
+                            "share_checked_at": local.isoformat(),
+                            "select_market_source": True,
+                        },
+                    )
+                if len(row.evidence.get("thread_parts", [row.content])) != 1:
+                    raise x_api.XError("MARKET_SINGLE_POST_REQUIRED")
                 await validate_post(db, row)
                 row.status = "QUEUED"
             except x_api.XError as exc:
@@ -417,10 +426,15 @@ async def generate_scheduled(db, kind, manual=False):
                 except x_api.XError as exc:
                     exc.review = {**getattr(exc, "review", {}), "share_preview": share}
                     raise
-                evidence = {**evidence, "share_preview": share}
+                evidence = {
+                    **evidence,
+                    "share_preview": share,
+                    "select_market_source": market_stage and minute >= publish_minute,
+                }
                 if market_stage:
                     evidence = {
                         **evidence,
+                        "morning_format": "morning-premium-v1",
                         "publish_not_before": local.replace(
                             hour=publish_minute // 60,
                             minute=publish_minute % 60,
@@ -475,6 +489,8 @@ async def assign_content(db, row, text, evidence, *, prepare_thread=True):
 
                 parts, report = build(evidence, m.now())
                 evidence = {**evidence, "report": report}
+                if evidence.get("select_market_source"):
+                    evidence["market_source"] = report.get("market_source", "Verified OpenAI brief")
             else:
                 parts = render_thread(evidence, m.now())
         except x_api.XError as exc:

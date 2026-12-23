@@ -480,8 +480,16 @@ def build(evidence, now):
         if text == heading(i, name) + suffix:
             raise XError("MORNING_EMPTY_CARD")
         parts.append(text)
+    source = "Verified OpenAI brief"
     if premium:
         text, bias = premium_post(core, points, globals_, global_lines, sectors, events, day)
+        if evidence.get("select_market_source"):
+            from packages.providers.market_share import matches_verified
+
+            candidate = (evidence.get("share_preview") or {}).get("text")
+            if matches_verified(candidate, text):
+                text = candidate
+                source = "ChatGPT Premium"
         if weighted_length(text) > 25000:
             raise XError("MARKET_PREMIUM_POST_TOO_LONG")
         parts = [text]
@@ -500,6 +508,7 @@ def build(evidence, now):
         if v2
         else VERSION,
         "market_sentiment": bias,
+        "market_source": source,
         "data_quality": {
             "core_data_verified": True,
             "warnings": warnings,
